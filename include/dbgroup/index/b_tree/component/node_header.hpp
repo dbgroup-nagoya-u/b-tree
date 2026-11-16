@@ -39,6 +39,7 @@
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
 #include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/component/pseudo_guards.hpp"
 #include "dbgroup/index/b_tree/utility.hpp"
 
 // we intentionally use a zero-length array for record metadata
@@ -73,8 +74,9 @@ class NodeHeader
   /// @brief A type for allocating variable-length data.
   using KeyWOPtr = std::remove_pointer_t<Key>;
 
-  using SIXGuard = typename Lock::SIXGuard;
-  using XGuard = typename Lock::XGuard;
+  // use X locks in place of SIX locks for comparing lock protocols
+  using SIXGuard = PseudoSIXGuard<Lock>;
+  using XGuard = PseudoXGuard<Lock>;
 
  public:
   /*##########################################################################*
@@ -316,7 +318,7 @@ class NodeHeader
         const size_t merged_size = static_cast<size_t>(Usage()) - hk_len_ + sib_node_->usage_;
         assert(merged_size < 2 * page_size_);
         if (merged_size > max_merged_size) break;
-        six_grd = grd.TryLockSIX();
+        six_grd = SIXGuard{grd.TryLockX()};
       } while (!six_grd);
     }
     return six_grd;
