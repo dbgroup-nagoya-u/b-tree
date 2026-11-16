@@ -609,7 +609,11 @@ class Iterator
   {
     do {
       std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-      if (grd.VerifyVersion(kNoMask, scan_fallback_)) return true;
+      if constexpr (requires { grd.VerifyVersion(kNoMask, scan_fallback_); }) {
+        if (grd.VerifyVersion(kNoMask, scan_fallback_)) return true;
+      } else {  // locks without shared modes (e.g., OptiQL) cannot fall back
+        if (grd.VerifyVersion(kNoMask)) return true;
+      }
     } while (is_target());
     return false;
   }
