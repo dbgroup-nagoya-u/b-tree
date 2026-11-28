@@ -302,7 +302,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       if constexpr (kForward) {
         end_pos = pos + static_cast<int32_t>(found && !deleted && closed);
       } else {
-        end_pos = pos + static_cast<int32_t>(!found || deleted || !closed);
+        end_pos = pos + static_cast<int32_t>(found && !closed);
       }
     }
   }
