@@ -17,16 +17,17 @@
 // the corresponding header
 #include "dbgroup/b_tree/b_tree.hpp"
 
+// external libraries
+#include <gtest/gtest.h>
+
 // our libraries
 #include <dbgroup/index_fixtures/index_fixture.hpp>
-
-// local sources
-#include "dbgroup/b_tree/b_tree_fix_len.hpp"
+#include <dbgroup/index_fixtures/utility.hpp>
 
 namespace dbgroup::index::test
 {
 /*############################################################################*
- * Preparation for typed testing
+ * Instantiation of type-parameterized tests
  *############################################################################*/
 
 template <class K, class V, class C, class... Others>
@@ -35,23 +36,15 @@ using Index = b_tree::BTree<K, V, C, Others...>;
 template <class K, class V, class C, class... Others>
 using FixLenIndex = b_tree::BTreeFixLen<K, V, C, Others...>;
 
-using TestTargets = ::testing::Types<      //
-    IndexInfo<Index, UInt8, UInt8>,        // fixed-length keys
-    IndexInfo<Index, UInt4, UInt8>,        // small keys
-    IndexInfo<Index, Var, UInt8>,          // varlen keys
-    IndexInfo<Index, UInt8, UInt4>,        // small payloads
-    IndexInfo<Index, UInt8, UInt16>,       // long payloads
-    IndexInfo<Index, UInt8, VarPay>,       // varlen payloads
-    IndexInfo<Index, Var, VarPay>,         // varlen keys/payloads
-    IndexInfo<FixLenIndex, UInt8, UInt8>,  // fixed-length wrapper
-    IndexInfo<FixLenIndex, Var, UInt8>     // fixed-length wrapper with varlen keys
+using TestTargets = ::testing::Types<  //
+    IndexInfo<Index, UInt8, UInt8>,    // fixed-length keys
+    IndexInfo<Index, UInt4, UInt8>,    // small keys
+    IndexInfo<Index, Var, UInt8>,      // varlen keys
+    IndexInfo<Index, UInt8, UInt4>,    // small payloads
+    IndexInfo<Index, UInt8, UInt16>,   // long payloads
+    IndexInfo<Index, UInt8, VarPay>,   // varlen payloads
+    IndexInfo<Index, Var, VarPay>      // varlen keys/payloads
     >;
-TYPED_TEST_SUITE(IndexFixture, TestTargets);
-
-/*############################################################################*
- * Unit test definitions
- *############################################################################*/
-
-#include <dbgroup/index_fixtures/index_fixture_test_definitions.hpp>
+INSTANTIATE_TYPED_TEST_SUITE_P(BTree, IndexFixture, TestTargets);
 
 }  // namespace dbgroup::index::test

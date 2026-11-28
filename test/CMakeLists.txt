@@ -1,8 +1,6 @@
 #------------------------------------------------------------------------------#
-# Configuration
+# Configuration: sanitizers
 #------------------------------------------------------------------------------#
-
-include(FetchContent)
 
 set(
   B_TREE_TEST_SANITIZER
@@ -50,13 +48,16 @@ if(DBGROUP_SANITIZER_FLAGS)
   endforeach()
 endif()
 
-# disable tests for not implemented APIs
-set(DBGROUP_TEST_DISABLE_SCAN_VERIFIER_TEST ON CACHE BOOL "" FORCE)
+#------------------------------------------------------------------------------#
+# Configuration: our libraries
+#------------------------------------------------------------------------------#
+
+include(FetchContent)
 
 FetchContent_Declare(
   index_fixtures
   GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/index-fixtures.git"
-  GIT_TAG "36f51571d4177508e74d5b842d1365304a356bcb"
+  GIT_TAG "97c859f2583c65e64fc2429d0a060b16bafdeaa6" # v0.4.0
 )
 FetchContent_MakeAvailable(index_fixtures)
 

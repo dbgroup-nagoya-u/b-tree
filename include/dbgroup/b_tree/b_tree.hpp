@@ -33,6 +33,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
@@ -1504,6 +1505,40 @@ class BTree
 
   /// @brief The root node of this tree.
   std::atomic<NodeHeader*> root_{new (AllocPage()) NodeHeader{page_size_, align_val_, 0}};
+};
+
+/**
+ * @brief B+trees for fixed-length payloads with APIs returning `std::optional`.
+ *
+ * @tparam Key A class of stored keys.
+ * @tparam Payload A class of stored payloads.
+ * @tparam Comp A comparator class for keys.
+ * @tparam GC A garbage collector for reusing node pages.
+ * @tparam Lock A class for locking each node.
+ * @tparam Delta A class for representing delta updates.
+ * @note This class is defined by inheritance instead of an alias template so
+ * that it can receive pack expansions as its template arguments.
+ */
+template <class Key,
+          class Payload,
+          class Comp = std::less<Key>,
+          class GC = ::dbgroup::memory::EpochBasedGC<>,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          class Delta = Payload>
+class BTreeFixLen : public FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>
+{
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Wrapper = FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>;
+
+ public:
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  using Wrapper::Wrapper;
 };
 
 }  // namespace dbgroup::index::b_tree
