@@ -18,7 +18,6 @@
 #define B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
 
 // C++ standard libraries
-#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -59,7 +58,6 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
   using Header = NodeHeader<Key, Comp, Lock>;
 
   // header members used in this class
-  using Header::kMaxKeySize;
   using Header::leftmost_;
   using Header::meta_arr_;
   using Header::offset_;
@@ -284,16 +282,16 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @tparam BulkIter An iterator class of entries.
    * @param[in,out] iter The begin position of target records.
    * @param[in] iter_end The end position of target records.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
    */
   template <class BulkIter>
   void
   Bulkload(  //
       BulkIter& iter,
-      const BulkIter& iter_end) noexcept
+      const BulkIter& iter_end,
+      const double fill_factor) noexcept
   {
-    const uint32_t page_size = page_size_;
-    const auto min_free = std::max(kMaxKeySize, static_cast<uint32_t>(page_size / k8));
-    this->BulkloadImpl(iter, iter_end, page_size - min_free);
+    this->BulkloadImpl(iter, iter_end, fill_factor);
   }
 };
 

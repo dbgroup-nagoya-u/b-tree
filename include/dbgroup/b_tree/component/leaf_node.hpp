@@ -23,7 +23,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
@@ -448,17 +450,38 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   /**
    * @brief Bulkload records into this node.
    *
+   * This function verifies each entry before storing it, so invalid entries
+   * are detected without scanning all the entries in advance.
+   *
    * @tparam BulkIter An iterator class of entries.
    * @param[in,out] iter The begin position of target records.
    * @param[in] iter_end The end position of target records.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
+   * @param[in] has_prev A flag for indicating that the entry just before
+   * `iter` exists and must be compared with the first entry.
+   * @throws std::invalid_argument if the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
    */
   template <class BulkIter>
   void
   Bulkload(  //
       BulkIter& iter,
-      const BulkIter& iter_end) noexcept
+      const BulkIter& iter_end,
+      const double fill_factor,
+      const bool has_prev)
   {
-    this->BulkloadImpl(iter, iter_end, page_size_ * 3 / 4);
+    using Entry = std::iter_value_t<BulkIter>;
+    using Payload = std::tuple_element_t<1, Entry>;
+
+    const auto begin = iter;
+    this->BulkloadImpl(iter, iter_end, fill_factor, [&](const BulkIter& it) {
+      const auto& [key, payload, key_len, pay_len] = ParseEntry(*it);
+      VerifyKeyLength<Key>(key_len);
+      VerifyPayloadLength<Payload>(pay_len);
+      if ((has_prev || it != begin) && !kLess(ParseKey(*std::prev(it)).first, key)) [[unlikely]] {
+        throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
+      }
+    });
   }
 
  private:

@@ -18,14 +18,16 @@
 #define B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
-#include <thread>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -92,9 +94,8 @@ class BTree
   template <class Entry>
   using BulkIter = typename std::vector<Entry>::const_iterator;
   using NodeEntry = std::tuple<Key, NodeHeader*, size_t>;
-  using BulkResult = std::pair<uint32_t, std::vector<NodeEntry>>;
-  using BulkPromise = std::promise<BulkResult>;
-  using BulkFuture = std::future<BulkResult>;
+  struct BulkNodes;
+  using BulkResult = std::tuple<uint32_t, std::vector<NodeEntry>, BulkNodes>;
 
  public:
   /*##########################################################################*
@@ -530,77 +531,60 @@ class BTree
   /**
    * @brief Bulkload specified key/payload pairs.
    *
+   * This function loads the given entries into this index. Keys in the entries
+   * must be unique and sorted in ascending order.
+   *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
    * @param thread_num The number of threads used for bulkload.
-   * @note This function must be called for an empty tree without any concurrent
-   * operations. For variable-length payloads, each entry must be a tuple of a
-   * key, a payload, the length of the key, and the length of the payload.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @throws std::invalid_argument if the fill factors are invalid, or the
+   * entries have invalid key/payload lengths or are not sorted without
+   * duplicates.
+   * @throws std::logic_error if this index is not empty.
+   * @note This function must not be called concurrently with other APIs. For
+   * variable-length payloads, each entry must be a tuple of a key, a payload,
+   * the length of the key, and the length of the payload. If an exception is
+   * thrown, this index remains empty and the nodes constructed so far are
+   * released.
+   * @note The capacity of nodes excludes the space for a header and a highest
+   * key, and each node has at least two records regardless of the fill
+   * factors.
    */
   template <class Entry>
   void
   Bulkload(  //
       const std::vector<Entry>& entries,
-      const size_t thread_num = 1)
+      const size_t thread_num = 1,
+      const double leaf_fill = kDefaultLeafFillFactor,
+      const double inner_fill = kDefaultInnerFillFactor)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their lengths.");
-    assert(root_.load(kRelaxed)->Level() == 0 && root_.load(kRelaxed)->RecNum() == 0);
+    VerifyFillFactor(leaf_fill);
+    VerifyFillFactor(inner_fill);
     if (entries.empty()) return;
+    VerifyEmptiness();
 
-    std::vector<NodeEntry> nodes{};
-    auto&& iter = entries.cbegin();
+    // construct nodes owned by `owner` until they are linked to this tree
     const auto rec_num = entries.size();
-    uint32_t level = 1;
-    if (thread_num <= 1 || rec_num < thread_num) {
-      std::tie(level, nodes) = BulkloadWithSingleThread<Entry>(iter, rec_num);
-    } else {
-      // construct partial trees
-      std::vector<BulkFuture> futures{};
-      futures.reserve(thread_num);
-      for (size_t i = 0; i < thread_num; ++i) {
-        BulkPromise p{};
-        futures.emplace_back(p.get_future());
-        const size_t n = (rec_num + i) / thread_num;
-        std::thread t{[this](BulkPromise p, BulkIter<Entry> iter, size_t n) {
-                        p.set_value(BulkloadWithSingleThread<Entry>(iter, n));
-                      },
-                      std::move(p), iter, n};
-        t.detach();
-        iter += n;
-      }
-
-      // wait for the worker threads to construct partial trees
-      std::vector<BulkResult> trees{};
-      trees.reserve(thread_num);
-      for (auto&& future : futures) {
-        trees.emplace_back(future.get());
-        const auto partial_height = trees.back().first;
-        level = (partial_height > level) ? partial_height : level;
-      }
-
-      // align the height of partial trees and link their rightmost/leftmost nodes
-      nodes.reserve(2UL * (page_size_ / kRecLen) * thread_num);
-      NodeHeader* prev_node = nullptr;
-      for (auto&& [p_level, p_nodes] : trees) {
-        while (p_level < level) {
-          p_nodes = ConstructSingleLevel<NodeEntry>(p_nodes.cbegin(), p_nodes.size(), p_level++);
-        }
-        nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
-        NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
-        prev_node = std::get<1>(p_nodes.back());
-      }
-    }
+    auto [level, nodes, owner] =
+        (thread_num <= 1 || rec_num < thread_num)
+            ? BulkloadWithSingleThread<Entry>(entries.cbegin(), rec_num, leaf_fill, inner_fill)
+            : BulkloadWithMultiThreads<Entry>(entries, thread_num, leaf_fill, inner_fill);
 
     // create upper layers until a root node is created
     while (nodes.size() > 1) {
-      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), nodes.size(), level++);
+      nodes = ConstructSingleLevel<NodeEntry>(  //
+          nodes.cbegin(), nodes.size(), level++, inner_fill, owner);
     }
+    owner.nodes.clear();  // the constructed nodes are linked to this tree below
     auto* const new_root = std::get<1>(nodes.front());
     NodeHeader::RemoveLeftmostKeys(new_root);
 
-    // set a new root
+    // set a new root and release the old one
     auto* const old_root = root_.exchange(new_root, kRelease);
     gc_->AddGarbage(old_root, page_size_);
   }
@@ -953,6 +937,71 @@ class BTree
 
   /// @brief The expected size of records.
   static constexpr uint32_t kRecLen = (sizeof(Key) + kMaxPaySize + kWordSize);
+
+  /*##########################################################################*
+   * Internal classes
+   *##########################################################################*/
+
+  /**
+   * @brief A struct for owning nodes constructed by bulkloading.
+   *
+   * The owned nodes are released when an instance is destroyed (e.g., by an
+   * exception) unless they are cleared before destruction.
+   */
+  struct BulkNodes {
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Construct a new object without any nodes.
+     *
+     * @param tree A B+tree that has constructed nodes.
+     */
+    explicit BulkNodes(  //
+        const BTree* tree) noexcept
+        : tree{tree}
+    {
+    }
+
+    BulkNodes(  //
+        BulkNodes&& obj) noexcept
+        : tree{obj.tree}
+        , nodes{std::exchange(obj.nodes, {})}
+    {
+    }
+
+    BulkNodes(const BulkNodes&) = delete;
+    auto operator=(const BulkNodes&) -> BulkNodes& = delete;
+    auto operator=(BulkNodes&&) -> BulkNodes& = delete;
+
+    /*########################################################################*
+     * Public destructors
+     *########################################################################*/
+
+    /**
+     * @brief Destroy the object and release the owned nodes.
+     *
+     * Since the owned nodes are not reachable from the root, they are released
+     * immediately without garbage collection.
+     */
+    ~BulkNodes()
+    {
+      for (auto* const node : nodes) {
+        tree->FreePage(node);
+      }
+    }
+
+    /*########################################################################*
+     * Public member variables
+     *########################################################################*/
+
+    /// @brief A B+tree that has constructed nodes.
+    const BTree* tree{};
+
+    /// @brief The owned nodes, which may include null pointers.
+    std::vector<NodeHeader*> nodes{};
+  };
 
   /*##########################################################################*
    * Internal utility functions
@@ -1390,27 +1439,131 @@ class BTree
   /**
    * @brief Bulkload specified key/payload pairs with a single thread.
    *
+   * Note that this function does not create a root node. The main process must
+   * create a root node by using the nodes constructed by this function.
+   *
    * @tparam Entry A container of a key/payload pair.
    * @param iter The begin position of target records.
    * @param n The number of entries.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @param has_prev A flag for indicating that the entry just before `iter`
+   * exists (i.e., it is loaded by another thread).
    * @retval 1st: The height of a constructed tree.
    * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid. In this case,
+   * the nodes constructed by this function are released.
    */
   template <class Entry>
   auto
   BulkloadWithSingleThread(  //
       BulkIter<Entry> iter,
-      size_t n)  //
+      size_t n,
+      const double leaf_fill,
+      const double inner_fill,
+      const bool has_prev = false)  //
       -> BulkResult
   {
+    BulkNodes owner{this};
     uint32_t level = 0;
-    auto&& nodes = ConstructSingleLevel<Entry>(iter, n, level++);
+    auto nodes = ConstructSingleLevel<Entry>(iter, n, level++, leaf_fill, owner, has_prev);
     while (true) {
       n = nodes.size();
       if (n < 2UL * (page_size_ / kRecLen)) break;
-      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++);
+      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++, inner_fill, owner);
     }
-    return {level, std::move(nodes)};
+    return {level, std::move(nodes), std::move(owner)};
+  }
+
+  /**
+   * @brief Bulkload specified key/payload pairs with multiple threads.
+   *
+   * This function divides the entries into `thread_num` partitions, constructs
+   * a partial tree for each partition in parallel, and merges them. Note that
+   * this function does not create a root node as `BulkloadWithSingleThread`.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param thread_num The number of threads used for bulkload.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @retval 1st: The height of a constructed tree.
+   * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid. In this case,
+   * all the constructed nodes are released after the worker threads finish.
+   */
+  template <class Entry>
+  auto
+  BulkloadWithMultiThreads(  //
+      const std::vector<Entry>& entries,
+      const size_t thread_num,
+      const double leaf_fill,
+      const double inner_fill)  //
+      -> BulkResult
+  {
+    // the destructors of futures wait for the running worker threads
+    std::vector<std::future<BulkResult>> futures{};
+    futures.reserve(thread_num);
+    auto iter = entries.cbegin();
+    const auto rec_num = entries.size();
+    for (size_t i = 0; i < thread_num; ++i) {
+      const size_t n = (rec_num + i) / thread_num;
+      futures.emplace_back(
+          std::async(std::launch::async, [this, iter, n, leaf_fill, inner_fill, has_prev = i > 0] {
+            return BulkloadWithSingleThread<Entry>(iter, n, leaf_fill, inner_fill, has_prev);
+          }));
+      iter += n;
+    }
+
+    std::vector<BulkResult> trees{};
+    trees.reserve(thread_num);
+    for (auto&& future : futures) {
+      trees.emplace_back(future.get());
+    }
+    return MergePartialTrees(std::move(trees), inner_fill);
+  }
+
+  /**
+   * @brief Merge partial trees constructed by multiple threads.
+   *
+   * This function aligns the height of the partial trees and links their
+   * rightmost/leftmost nodes.
+   *
+   * @param trees The partial trees in key order.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @retval 1st: The height of a merged tree.
+   * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   */
+  auto
+  MergePartialTrees(  //
+      std::vector<BulkResult> trees,
+      const double inner_fill)  //
+      -> BulkResult
+  {
+    BulkNodes owner{this};
+    uint32_t level = 0;
+    for (auto&& [p_level, p_nodes, p_owner] : trees) {
+      owner.nodes.insert(owner.nodes.end(), p_owner.nodes.begin(), p_owner.nodes.end());
+      p_owner.nodes.clear();  // the nodes remain in `p_owner` if insertion fails
+      level = std::max(level, p_level);
+    }
+
+    std::vector<NodeEntry> nodes{};
+    nodes.reserve(2UL * (page_size_ / kRecLen) * trees.size());
+    NodeHeader* prev_node = nullptr;
+    for (auto&& [p_level, p_nodes, p_owner] : trees) {
+      for (auto cur = p_level; cur < level; ++cur) {
+        p_nodes = ConstructSingleLevel<NodeEntry>(  //
+            p_nodes.cbegin(), p_nodes.size(), cur, inner_fill, owner);
+      }
+      nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
+      NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
+      prev_node = std::get<1>(p_nodes.back());
+    }
+    return {level, std::move(nodes), std::move(owner)};
   }
 
   /**
@@ -1420,36 +1573,54 @@ class BTree
    * @param iter The begin position of target records.
    * @param n The number of entries.
    * @param level A target level to be constructed.
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @param owner The owner of constructed nodes.
+   * @param has_prev A flag for indicating that the entry just before `iter`
+   * exists (only used for leaf nodes).
    * @return Constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid.
+   * @note Since a slot for each node is reserved in `owner` before allocating
+   * the node, `owner` covers all the nodes even if an exception is thrown.
    */
   template <class Entry>
   auto
   ConstructSingleLevel(  //
       BulkIter<Entry> iter,
       const size_t n,
-      const uint32_t level)  //
+      const uint32_t level,
+      const double fill_factor,
+      BulkNodes& owner,
+      const bool has_prev = false)  //
       -> std::vector<NodeEntry>
   {
     std::vector<NodeEntry> nodes{};
     nodes.reserve((n / (page_size_ / kRecLen)) + 1);
     const auto& iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
-      const auto& [key, key_len] = ParseKey(*iter);
-      auto* const node = new (AllocPage()) NodeHeader{page_size_, align_val_, level};
+      auto*& slot = owner.nodes.emplace_back();
+      slot = new (AllocPage()) NodeHeader{page_size_, align_val_, level};
+      auto* const node = slot;
+
+      // the first entry is verified in bulkloading before linking nodes
+      const auto first = iter;
+      if constexpr (std::is_same_v<Entry, NodeEntry>) {
+        static_cast<InnerNode*>(node)->Bulkload(iter, iter_end, fill_factor);
+      } else {
+        static_cast<LeafNode*>(node)->Bulkload(iter, iter_end, fill_factor, has_prev || prev_node);
+      }
+      const auto& [key, key_len] = ParseKey(*first);
       nodes.emplace_back(key, node, key_len);
       if (prev_node) {
         prev_node->LinkSiblingNode(node, key, key_len);
-      }
-
-      if (level == 0) {
-        static_cast<LeafNode*>(node)->Bulkload(iter, iter_end);
-      } else {
-        static_cast<InnerNode*>(node)->Bulkload(iter, iter_end);
       }
       prev_node = node;
     }
     return nodes;
   }
+
+  /*##########################################################################*
+   * Internal verifiers
+   *##########################################################################*/
 
   /**
    * @brief Verify that each node can store records of the maximum size.
@@ -1475,6 +1646,45 @@ class BTree
     }
     if (page_size_ < k512 || k64Ki < page_size_ || std::popcount(page_size_) > 1) {
       throw std::runtime_error{"The page size must be 512, 1024, 2048, ..., or 65536."};
+    }
+  }
+
+  /**
+   * @brief Check whether this index is empty for bulkloading.
+   *
+   * @throws std::logic_error if this index is not empty.
+   * @note Since bulkloading replaces the root node, it would lose existing
+   * records and nodes in a non-empty index. This function regards a root leaf
+   * with only deleted records as non-empty.
+   */
+  void
+  VerifyEmptiness() const
+  {
+    const auto* root = root_.load(kAcquire);
+    if (root->Level() > 0 || root->RecNum() > 0) [[unlikely]] {
+      throw std::logic_error{"Bulkloading requires an empty index."};
+    }
+  }
+
+  /**
+   * @brief Check whether a given fill factor is valid for bulkloading.
+   *
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @throws std::invalid_argument if the fill factor is not in (0, 1] or the
+   * filled usage is less than the threshold for invoking a merge-operation.
+   * @note The capacity excludes the space for a header and a highest key.
+   */
+  void
+  VerifyFillFactor(  //
+      const double fill_factor) const
+  {
+    if (std::isnan(fill_factor) || fill_factor <= 0.0 || fill_factor > 1.0) [[unlikely]] {
+      throw std::invalid_argument{"The fill factor must be in (0, 1]."};
+    }
+    const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
+    const uint32_t min_usage = (page_size_ / k8) - component::kHeaderSize;  // see `NeedMerge`
+    if (capacity * fill_factor < min_usage) [[unlikely]] {
+      throw std::invalid_argument{"The fill factor is too small to avoid merging."};
     }
   }
 

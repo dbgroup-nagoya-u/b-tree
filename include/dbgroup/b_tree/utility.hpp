@@ -55,6 +55,14 @@ constexpr size_t kDefaultGCTime = (B_TREE_DEFAULT_GC_INTERVAL);
 /// @brief The default number of worker threads for garbage collection.
 constexpr size_t kDefaultGCThreadNum = (B_TREE_DEFAULT_GC_THREADS);
 
+/// @brief The default fill factor of leaf nodes for bulkloading.
+/// @note Leaf nodes keep free space for subsequent insertions to avoid
+/// splitting them immediately.
+constexpr double kDefaultLeafFillFactor = 0.75;
+
+/// @brief The default fill factor of inner nodes for bulkloading.
+constexpr double kDefaultInnerFillFactor = 0.9;
+
 }  // namespace dbgroup::index::b_tree
 
 #endif  // B_TREE_DBGROUP_B_TREE_UTILITY_HPP_

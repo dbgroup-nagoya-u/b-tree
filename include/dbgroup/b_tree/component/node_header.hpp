@@ -737,23 +737,36 @@ class NodeHeader
    * @brief Bulkload records into this node.
    *
    * @tparam BulkIter An iterator class of entries.
+   * @tparam Verifier A class of functions for verifying entries.
    * @param[in,out] iter The begin position of target records.
    * @param[in] iter_end The end position of target records.
-   * @param[in] max_usage The maximum usage of this node.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
+   * @param[in] verify An optional function for verifying each entry before it
+   * is stored in this node.
+   * @note The capacity excludes the space for a header and a highest key. Each
+   * node has at least `kMinBulkRecNum` records regardless of the fill factor so
+   * that each upper level has fewer nodes than its lower level.
+   * @note If `verify` throws an exception, this node keeps the records stored
+   * so far, and `iter` indicates the invalid entry.
    */
-  template <class BulkIter>
+  template <class BulkIter, class Verifier = std::nullptr_t>
   void
   BulkloadImpl(  //
       BulkIter& iter,
       const BulkIter& iter_end,
-      const uint32_t max_usage) noexcept
+      const double fill_factor,
+      const Verifier& verify = nullptr) noexcept(std::is_null_pointer_v<Verifier>)
   {
+    const auto max_usage = static_cast<uint32_t>(GetBulkCapacity<Key>(page_size_) * fill_factor);
     offset_ = page_size_ - kMaxKeySize;
     for (; iter < iter_end; ++iter) {
+      if constexpr (!std::is_null_pointer_v<Verifier>) {
+        verify(iter);
+      }
       const auto& [key, payload, key_len, pay_len] = ParseEntry(*iter);
       const uint32_t rec_len = key_len + pay_len;
       const uint32_t total_len = rec_len + kMetaSize;
-      if (usage_ + total_len > max_usage) break;
+      if (rec_num_ >= kMinBulkRecNum && usage_ + total_len > max_usage) break;
 
       offset_ -= rec_len;
       std::memcpy(ShiftAddr(this, offset_), GetSrcAddr(key), key_len);
