@@ -162,7 +162,7 @@ class NodeHeader
   auto operator=(NodeHeader&&) -> NodeHeader& = delete;
 
   /*##########################################################################*
-   * Public getters
+   * Public utilities
    *##########################################################################*/
 
   /**
@@ -284,7 +284,7 @@ class NodeHeader
   }
 
   /*##########################################################################*
-   * Public SMO APIs
+   * Public SMO utilities
    *##########################################################################*/
 
   /**
@@ -380,7 +380,7 @@ class NodeHeader
   }
 
   /*##########################################################################*
-   * Public bulkload APIs
+   * Public bulkload utilities
    *##########################################################################*/
 
   /**
@@ -452,7 +452,7 @@ class NodeHeader
   }
 
   /*##########################################################################*
-   * Public utilities
+   * Debugging utilities
    *##########################################################################*/
 
   /**
@@ -519,6 +519,28 @@ class NodeHeader
   /*##########################################################################*
    * Internal utilities
    *##########################################################################*/
+
+  /**
+   * @return A temporary node.
+   */
+  [[nodiscard]]
+  auto
+  AllocNode()  //
+      -> NodeHeader*
+  {
+    auto* const page = ::operator new(page_size_, static_cast<std::align_val_t>(align_val_));
+    return new (page) NodeHeader{page_size_, align_val_, level_};
+  }
+
+  /**
+   * @param page A page for a temporary node.
+   */
+  void
+  FreeNode(  //
+      void* const page) noexcept
+  {
+    ::operator delete(page, static_cast<std::align_val_t>(align_val_));
+  }
 
   /**
    * @brief Get the position of a search key using binary search.
@@ -653,6 +675,10 @@ class NodeHeader
     std::memcpy(out_pay, ShiftAddr(this, offset), pay_len);
   }
 
+  /*##########################################################################*
+   * Internal write utilities
+   *##########################################################################*/
+
   /**
    * @param total_len The length of a new record including its metadata.
    * @retval true if this node has enough space for a new record.
@@ -726,6 +752,36 @@ class NodeHeader
   }
 
   /**
+   * @brief Clean up this node.
+   *
+   * @param[in,out] six_grd The SIX-lock guard of this node, which is
+   * temporarily upgraded to an X lock while copying back records.
+   */
+  void
+  CleanUp(  //
+      SIXGuard& six_grd)
+  {
+    auto* const tmp = AllocNode();
+    tmp->offset_ = page_size_ - hk_len_;
+
+    int32_t pos = 0;
+    tmp->CopyHighKey(ShiftAddr(this, tmp->offset_), hk_len_);
+    tmp->CopyLowRecord(this, pos);
+    tmp->CopyRecords(this, pos, rec_num_);
+
+    auto x_grd = six_grd.UpgradeToX();
+    CopyFrom(tmp);
+    VerIncrement<kInsDelMask>(x_grd);
+    six_grd = x_grd.DowngradeToSIX();
+
+    FreeNode(tmp);
+  }
+
+  /*##########################################################################*
+   * Internal bulkload utilities
+   *##########################################################################*/
+
+  /**
    * @brief Bulkload records into this node.
    *
    * @tparam BulkIter An iterator class of entries.
@@ -769,53 +825,9 @@ class NodeHeader
     leftmost_ = false;
   }
 
-  /**
-   * @return A temporary node.
-   */
-  [[nodiscard]]
-  auto
-  AllocNode()  //
-      -> NodeHeader*
-  {
-    auto* const page = ::operator new(page_size_, static_cast<std::align_val_t>(align_val_));
-    return new (page) NodeHeader{page_size_, align_val_, level_};
-  }
-
-  /**
-   * @param page A page for a temporary node.
-   */
-  void
-  FreeNode(  //
-      void* const page) noexcept
-  {
-    ::operator delete(page, static_cast<std::align_val_t>(align_val_));
-  }
-
-  /**
-   * @brief Clean up this node.
-   *
-   * @param[in,out] six_grd The SIX-lock guard of this node, which is
-   * temporarily upgraded to an X lock while copying back records.
-   */
-  void
-  CleanUp(  //
-      SIXGuard& six_grd)
-  {
-    auto* const tmp = AllocNode();
-    tmp->offset_ = page_size_ - hk_len_;
-
-    int32_t pos = 0;
-    tmp->CopyHighKey(ShiftAddr(this, tmp->offset_), hk_len_);
-    tmp->CopyLowRecord(this, pos);
-    tmp->CopyRecords(this, pos, rec_num_);
-
-    auto x_grd = six_grd.UpgradeToX();
-    CopyFrom(tmp);
-    VerIncrement<kInsDelMask>(x_grd);
-    six_grd = x_grd.DowngradeToSIX();
-
-    FreeNode(tmp);
-  }
+  /*##########################################################################*
+   * Internal SMO utilities
+   *##########################################################################*/
 
   /**
    * @brief Copy records and their relevant data from a temporary node.

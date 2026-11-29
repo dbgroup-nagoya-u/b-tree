@@ -36,6 +36,15 @@ constexpr uint32_t kInsDelMask = 0xFFFF'FC00U;
 /// @brief A bit mask for extracting SMO versions.
 constexpr uint32_t kSMOMask = 0xFFF0'0000U;
 
+/// @brief The default time interval for garbage collection [ms].
+constexpr size_t kDefaultGCTime = 100;
+
+/// @brief The default number of worker threads for garbage collection.
+constexpr size_t kDefaultGCThreadNum = 1;
+
+/// @brief The default page size of each node.
+constexpr size_t kDefaultPageSize = 2048;
+
 /// @brief The default fill factor of leaf nodes for bulkloading.
 constexpr double kDefaultLeafFillFactor = 0.9;
 
@@ -53,20 +62,11 @@ constexpr double kDefaultMaxMergedSizeRatio = 0.5;
  * Tuning parameters for B+trees
  *############################################################################*/
 
-/// @brief The default page size of each node.
-constexpr size_t kDefaultPageSize = (B_TREE_DEFAULT_PAGE_SIZE);
-
 /// @brief The maximum size of variable-length keys.
 constexpr size_t kMaxVarKeySize = (B_TREE_MAX_VARLEN_KEY_SIZE);
 
 /// @brief The maximum size of variable-length payloads.
 constexpr size_t kMaxVarPaySize = (B_TREE_MAX_VARLEN_PAYLOAD_SIZE);
-
-/// @brief The default time interval for garbage collection [ms].
-constexpr size_t kDefaultGCTime = (B_TREE_DEFAULT_GC_INTERVAL);
-
-/// @brief The default number of worker threads for garbage collection.
-constexpr size_t kDefaultGCThreadNum = (B_TREE_DEFAULT_GC_THREADS);
 
 }  // namespace dbgroup::index::b_tree
 

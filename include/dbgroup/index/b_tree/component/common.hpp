@@ -52,7 +52,7 @@ constexpr uint32_t kHeaderSize = 32;
 constexpr uint32_t kMinBulkRecNum = 2;
 
 /*############################################################################*
- * Global utility functions
+ * Global utilities
  *############################################################################*/
 
 /**
@@ -108,6 +108,10 @@ ThrowInvalidArgument(  //
 {
   throw std::invalid_argument{msg};
 }
+
+/*############################################################################*
+ * Global verifiers
+ *############################################################################*/
 
 /**
  * @brief Check whether a given key length is valid.
