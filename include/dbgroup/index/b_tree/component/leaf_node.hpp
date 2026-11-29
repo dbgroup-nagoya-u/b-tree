@@ -435,7 +435,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       Replace(pos, key, key_len, src, len, six_grd);
     } else {
       assert(len == sizeof(Payload));
-      auto&& x_grd = six_grd.UpgradeToX();
+      auto x_grd = six_grd.UpgradeToX();
       std::memcpy(ShiftAddr(this, meta_arr_[pos].GetPayOff()), src, len);
     }
   }
@@ -456,7 +456,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       SIXGuard& six_grd) noexcept
   {
     auto& meta = meta_arr_[pos];
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     meta.deleted = true;
     usage_ -= pos > 0 ? meta.rec_len + kMetaSize : 0;
     VerIncrement<kInsDelMask>(x_grd);
@@ -497,7 +497,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
 
     const auto begin = iter;
     this->BulkloadImpl(iter, iter_end, fill_factor, [&](const BulkIter& it) {
-      const auto& [key, payload, key_len, pay_len] = ParseEntry(*it);
+      const auto [key, payload, key_len, pay_len] = ParseEntry(*it);
       VerifyKeyLength<Key>(key_len);
       VerifyPayloadLength<Payload>(pay_len);
       if ((has_prev || it != begin) && !kLess(ParseKey(*std::prev(it)).first, key)) [[unlikely]] {

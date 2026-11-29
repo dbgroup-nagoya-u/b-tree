@@ -230,12 +230,12 @@ class BTree
       -> bool
   {
     VerifyKeyLength(key_len);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       const auto [found, deleted, pos] = node->CheckUniqueness(key);
       const auto exist = found && !deleted;
@@ -263,7 +263,7 @@ class BTree
     VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
-    auto&& gc_grd = gc_->CreateEpochGuard();
+    auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
@@ -271,7 +271,7 @@ class BTree
     if (begin_key) {
       const auto& [key, _, closed] = *begin_key;
       while (true) {
-        auto&& [tmp_node, grd] = SearchNode(stack, key);
+        auto [tmp_node, grd] = SearchNode(stack, key);
         std::memcpy(tmp_page, tmp_node, page_size_);
         if (grd.VerifyVersion(kNoMask)) break;
         stack.emplace_back(tmp_node);
@@ -280,7 +280,7 @@ class BTree
       const auto [found, deleted, pos] = node->CheckUniqueness(key);
       begin_pos = pos + static_cast<int32_t>(found && !closed);
     } else {
-      auto&& [tmp_node, grd] = SearchLeftmostLeaf(stack);
+      auto [tmp_node, grd] = SearchLeftmostLeaf(stack);
       do {
         std::memcpy(tmp_page, tmp_node, page_size_);
       } while (!grd.VerifyVersion(kNoMask));
@@ -308,7 +308,7 @@ class BTree
     VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
-    auto&& gc_grd = gc_->CreateEpochGuard();
+    auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack{};
     stack.reserve(kInitialHeight);
@@ -393,15 +393,15 @@ class BTree
   {
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
-      if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
         }
@@ -442,18 +442,18 @@ class BTree
   {
     VerifyKeyLength(key_len);
     VerifyPayloadLength(pay_len);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (found && !deleted) {
         node->CopyOldPayload(pos, old);
         if (grd.VerifyVersion(kNoMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (found && !deleted) {
@@ -501,18 +501,17 @@ class BTree
         "The update API requires the pre-defined Payload or Delta types.");
     VerifyKeyLength(key_len);
     VerifyPayloadLength<T>(pay_len);
-
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (!found || deleted) return false;
@@ -544,17 +543,17 @@ class BTree
       -> bool
   {
     VerifyKeyLength(key_len);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (!found || deleted) return false;
@@ -646,7 +645,7 @@ class BTree
   {
     size_t total_used{};
     size_t total_alloc{};
-    const auto& usage = MemoryUsageDetailed();
+    const auto usage = MemoryUsageDetailed();
     for (const auto& [used, allocated] : usage) {
       total_used += used;
       total_alloc += allocated;
@@ -1318,7 +1317,7 @@ class BTree
       }
       while (true) {
         NodeHeader* child{};
-        auto&& grd = node->GetGuard();
+        auto grd = node->GetGuard();
         while (true) {
           if (!SearchHorizontally(node, grd, key)) goto out;
           if (node->Level() == level) return {node, std::move(grd)};
@@ -1389,7 +1388,7 @@ class BTree
       if (node->Level() == 0) return {static_cast<LeafNode*>(node), node->GetGuard()};
 
       NodeHeader* child{};
-      auto&& grd = node->GetGuard();
+      auto grd = node->GetGuard();
       do {
         child = static_cast<InnerNode*>(node)->GetChild(0);
       } while (!grd.VerifyVersion(kInsDelMask));
@@ -1454,7 +1453,7 @@ class BTree
   {
     OptGuard grd{};
     NodeHeader* sib_node = node->GetSibNode();
-    const auto& key = node->GetHighKey().first;
+    const auto key = node->GetHighKey().first;
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
@@ -1499,7 +1498,7 @@ class BTree
       stack.pop_back();
     }
 
-    const auto& key = node->GetLowKey();
+    const auto key = node->GetLowKey();
     while (true) {
       SearchNodeBackward(stack, key);
       auto& [tmp_node, _, grd] = stack.back();
@@ -1573,14 +1572,14 @@ class BTree
       }
 
       // insert a new down link
-      auto&& [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = SearchNode(stack, key, level);
       if (!tmp_node) {  // the parent level has been removed
         std::this_thread::yield();
         continue;  // retry from the root creation with the empty stack
       }
       auto* const node = static_cast<InnerNode*>(tmp_node);
       auto [found, pos] = node->SearchRecord(key);
-      auto&& six_grd = grd.TryLockSIX(kSMOMask);
+      auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
         node->LinearSearch(key, pos, found);
@@ -1617,7 +1616,7 @@ class BTree
     const auto is_empty = level == 1 ? static_cast<LeafNode*>(l_child)->IsAlmostEmpty()
                                      : static_cast<InnerNode*>(l_child)->IsAlmostEmpty();
     const auto max_size = is_empty ? page_size_ - component::kHeaderSize : max_merged_size_;
-    auto&& r_grd = l_child->GetMergeableSib(max_size);
+    auto r_grd = l_child->GetMergeableSib(max_size);
     if (!r_grd) {  // remove a root node if possible
       auto* const root = root_.load(kRelaxed);
       if (root == l_child && root->IsRemovable()) {
@@ -1629,9 +1628,9 @@ class BTree
       return;
     }
 
-    const auto& key = l_child->GetHighKey().first;
+    const auto key = l_child->GetHighKey().first;
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = SearchNode(stack, key, level);
       if (!tmp_node) break;  // the parent level has been removed
       auto* const node = static_cast<InnerNode*>(tmp_node);
       auto [found, pos] = node->SearchRecord(key);
@@ -1639,7 +1638,7 @@ class BTree
         if (!grd.VerifyVersion(kInsDelMask)) continue;
         break;  // a downlink has not been inserted yet or is leftmost in a node
       }
-      auto&& six_grd = grd.TryLockSIX(kSMOMask);
+      auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
         node->LinearSearch(key, pos, found);
@@ -1746,7 +1745,7 @@ class BTree
 
     std::vector<BulkResult> trees{};
     trees.reserve(thread_num);
-    for (auto&& future : futures) {
+    for (auto& future : futures) {
       trees.emplace_back(future.get());
     }
     return MergePartialTrees(std::move(trees), inner_fill);
@@ -1772,7 +1771,7 @@ class BTree
   {
     BulkNodes owner{this};
     uint32_t level = 0;
-    for (auto&& [p_level, p_nodes, p_owner] : trees) {
+    for (auto& [p_level, p_nodes, p_owner] : trees) {
       owner.nodes.insert(owner.nodes.end(), p_owner.nodes.begin(), p_owner.nodes.end());
       p_owner.nodes.clear();  // the nodes remain in `p_owner` if insertion fails
       level = std::max(level, p_level);
@@ -1781,7 +1780,7 @@ class BTree
     std::vector<NodeEntry> nodes{};
     nodes.reserve(2UL * (page_size_ / kRecLen) * trees.size());
     NodeHeader* prev_node = nullptr;
-    for (auto&& [p_level, p_nodes, p_owner] : trees) {
+    for (auto& [p_level, p_nodes, p_owner] : trees) {
       for (auto cur = p_level; cur < level; ++cur) {
         p_nodes = ConstructSingleLevel<NodeEntry>(  //
             p_nodes.cbegin(), p_nodes.size(), cur, inner_fill, owner);
@@ -1822,7 +1821,7 @@ class BTree
   {
     std::vector<NodeEntry> nodes{};
     nodes.reserve((n / (page_size_ / kRecLen)) + 1);
-    const auto& iter_end = std::next(iter, n);
+    const auto iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
       auto*& slot = owner.nodes.emplace_back();
       slot = new (AllocPage()) NodeHeader{page_size_, align_val_, level};
@@ -1835,7 +1834,7 @@ class BTree
       } else {
         static_cast<LeafNode*>(node)->Bulkload(iter, iter_end, fill_factor, has_prev || prev_node);
       }
-      const auto& [key, key_len] = ParseKey(*first);
+      const auto [key, key_len] = ParseKey(*first);
       nodes.emplace_back(key, node, key_len);
       if (prev_node) {
         prev_node->LinkSiblingNode(node, key, key_len);

@@ -146,7 +146,7 @@ class NodeHeader
     CopyRecords(l_node, pos, l_node->rec_num_);
 
     // copy the split-left records to the left node
-    auto&& x_grd = l_grd.UpgradeToX();
+    auto x_grd = l_grd.UpgradeToX();
     l_node->CopyFrom(tmp);
     l_node->sib_node_ = this;
     VerIncrement<kSMOMask>(x_grd);
@@ -312,7 +312,7 @@ class NodeHeader
   {
     SIXGuard six_grd{};
     if (sib_node_) {
-      auto&& grd = sib_node_->GetGuard();
+      auto grd = sib_node_->GetGuard();
       do {
         const size_t merged_usage = static_cast<size_t>(usage_) - hk_len_ + sib_node_->usage_;
         assert(merged_usage < 2 * page_size_);
@@ -351,7 +351,7 @@ class NodeHeader
     pos = 0;
     tmp->CopyRecords(r_node, pos, r_node->rec_num_);
     {
-      auto&& x_grd = six_grd.UpgradeToX();
+      auto x_grd = six_grd.UpgradeToX();
       CopyFrom(tmp);
       sib_node_ = r_node->sib_node_;
       r_node->Remove(r_grd, this);
@@ -373,7 +373,7 @@ class NodeHeader
       SIXGuard& six_grd,
       NodeHeader* const next = nullptr) noexcept
   {
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     removed_ = true;
     sib_node_ = next;
     VerIncrement<kSMOMask>(x_grd);
@@ -549,7 +549,7 @@ class NodeHeader
         break;  // read corrupted data due to OCC
       }
 
-      const auto& index_key = GetKey(meta);
+      const auto index_key = GetKey(meta);
       if (kLess(key, index_key)) {
         end_pos = cur_pos - 1;
       } else if (kLess(index_key, key)) {
@@ -583,12 +583,12 @@ class NodeHeader
       -> bool
   {
     auto meta = meta_arr_[pos];
-    const auto& idx_key = GetKey(meta);
+    const auto idx_key = GetKey(meta);
     if (kLess(key, idx_key)) {
       found = false;
       while (pos > begin_pos) {
         meta = meta_arr_[--pos];
-        const auto& idx_key = GetKey(meta);
+        const auto idx_key = GetKey(meta);
         if (!kLess(key, idx_key)) {
           found = !kLess(idx_key, key);
           pos += static_cast<int32_t>(!found);
@@ -600,7 +600,7 @@ class NodeHeader
       const int32_t rec_num = rec_num_;
       while (++pos < rec_num) {
         meta = meta_arr_[pos];
-        const auto& idx_key = GetKey(meta);
+        const auto idx_key = GetKey(meta);
         if (!kLess(idx_key, key)) {
           found = !kLess(key, idx_key);
           break;
@@ -714,7 +714,7 @@ class NodeHeader
     const auto mov_size = kMetaSize * (rec_num_ - pos);
     auto& meta = meta_arr_[pos];
 
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     offset_ -= rec_len;
     std::memcpy(ShiftAddr(this, offset_), GetSrcAddr(key), key_len);
     std::memcpy(ShiftAddr(this, offset_ + key_len), payload, pay_len);
@@ -755,7 +755,7 @@ class NodeHeader
       if constexpr (!std::is_null_pointer_v<Verifier>) {
         verify(iter);
       }
-      const auto& [key, payload, key_len, pay_len] = ParseEntry(*iter);
+      const auto [key, payload, key_len, pay_len] = ParseEntry(*iter);
       const uint32_t rec_len = key_len + pay_len;
       const uint32_t total_len = rec_len + kMetaSize;
       if (rec_num_ >= kMinBulkRecNum && usage_ + total_len > max_usage) break;
@@ -809,7 +809,7 @@ class NodeHeader
     tmp->CopyLowRecord(this, pos);
     tmp->CopyRecords(this, pos, rec_num_);
 
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     CopyFrom(tmp);
     VerIncrement<kInsDelMask>(x_grd);
     six_grd = x_grd.DowngradeToSIX();

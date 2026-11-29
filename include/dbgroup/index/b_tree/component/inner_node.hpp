@@ -276,7 +276,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
     auto* const child = GetChild(pos);
     auto& meta = meta_arr_[pos];
     const auto rec_len = meta.rec_len;
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     std::memmove(&meta, ShiftAddr(&meta, kMetaSize), kMetaSize * (rec_num_ - pos - 1UL));
     --rec_num_;
     usage_ -= rec_len + kMetaSize;
