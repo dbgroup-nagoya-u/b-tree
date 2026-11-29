@@ -187,16 +187,18 @@ class BTree
    * @param[out] out A buffer for storing a read payload (ignored if nullptr).
    * @retval true if the key exists.
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
    * @note If this function returns false, the contents of `out` are
    * unspecified.
    */
   auto
   Read(  //
       const Key& key,
-      [[maybe_unused]] const size_t key_len,
+      const size_t key_len,
       PayloadBuf* const out)  //
       -> bool
   {
+    VerifyKeyLength(key_len);
     [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -220,12 +222,14 @@ class BTree
    * @param begin_key A pair of a begin key and its openness (true=closed).
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in forward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
    */
   auto
   Scan(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)
   {
+    VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
     auto&& gc_grd = gc_->CreateEpochGuard();
@@ -263,12 +267,14 @@ class BTree
    * @param begin_key A pair of a begin key and its openness (true=closed).
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in backward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
    */
   auto
   ScanBackward(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)
   {
+    VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
     auto&& gc_grd = gc_->CreateEpochGuard();
@@ -315,6 +321,7 @@ class BTree
    * @param payload A target payload.
    * @param pay_len The length of a target payload.
    * @param merger A function for merging payloads.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note This function is the alias of `Upsert`.
    */
   void
@@ -339,6 +346,7 @@ class BTree
    * @param[in] merger A function for merging payloads.
    * @retval true if an existing record is updated.
    * @retval false if a new record is inserted.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note `merger` may be called multiple times due to retries, so it must not
    * have side effects.
    */
@@ -352,7 +360,8 @@ class BTree
       Merger<Payload, Payload> merger = nullptr)  //
       -> bool
   {
-    assert(pay_len <= kMaxPaySize);
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
     [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -389,6 +398,7 @@ class BTree
    * @param[out] old A buffer for storing an existing payload (ignored if nullptr).
    * @retval true if a new record is inserted.
    * @retval false if the key exists.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    */
   auto
   Insert(  //
@@ -399,7 +409,8 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    assert(pay_len <= kMaxPaySize);
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
     [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -439,6 +450,7 @@ class BTree
    * @param[in] merger A function for merging payloads.
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note A delta (i.e., `T` is not `Payload`) requires `merger`. `merger` may
    * be called multiple times due to retries, so it must not have side effects.
    */
@@ -456,7 +468,8 @@ class BTree
     static_assert(                                               //
         std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
         "The update API requires the pre-defined Payload or Delta types.");
-    assert(pay_len <= component::MaxPaySize<T>());
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength<T>(pay_len);
 
     [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
 
@@ -490,14 +503,16 @@ class BTree
    * @param[out] old A buffer for storing a deleted payload (ignored if nullptr).
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
    */
   auto
   Delete(  //
       const Key& key,
-      [[maybe_unused]] const size_t key_len,
+      const size_t key_len,
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
+    VerifyKeyLength(key_len);
     [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -1685,6 +1700,60 @@ class BTree
     const uint32_t min_usage = (page_size_ / k8) - component::kHeaderSize;  // see `NeedMerge`
     if (capacity * fill_factor < min_usage) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
+    }
+  }
+
+  /**
+   * @brief Check whether a given key length is valid.
+   *
+   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
+   * fixed-length keys must have just `sizeof(Key)` bytes.
+   *
+   * @param key_len The length of a target key.
+   * @throws std::invalid_argument if the key length is invalid.
+   */
+  static void
+  VerifyKeyLength(  //
+      const size_t key_len)
+  {
+    component::VerifyKeyLength<Key>(key_len);
+  }
+
+  /**
+   * @brief Check whether a given payload length is valid.
+   *
+   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
+   * fixed-length payloads must have just `sizeof(T)` bytes.
+   *
+   * @tparam T A payload class (`Payload` or `Delta`).
+   * @param pay_len The length of a target payload.
+   * @throws std::invalid_argument if the payload length is invalid.
+   */
+  template <class T = Payload>
+  static void
+  VerifyPayloadLength(  //
+      const size_t pay_len)
+  {
+    component::VerifyPayloadLength<T>(pay_len);
+  }
+
+  /**
+   * @brief Check whether given scan keys have valid lengths.
+   *
+   * @param begin_key A begin key of a range scan (if exist).
+   * @param end_key An end key of a range scan (if exist).
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   */
+  static void
+  VerifyScanKeys(  //
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    if (begin_key) {
+      VerifyKeyLength(std::get<1>(*begin_key));
+    }
+    if (end_key) {
+      VerifyKeyLength(std::get<1>(*end_key));
     }
   }
 
