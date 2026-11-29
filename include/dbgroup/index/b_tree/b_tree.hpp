@@ -899,38 +899,51 @@ class BTree
     /**
      * @brief Fetch the record of the current position from a node.
      *
+     * @note This function only reads records in the current node, and moves
+     * to a sibling node via `MoveToSiblingNode` (a slow path) if needed.
      */
     void
     FetchRecord()
     {
-      while (true) {
+      do {
         if constexpr (kForward) {
-          if (pos_ < end_pos_) {
+          for (; pos_ < end_pos_; ++pos_) {
             if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-            ++pos_;
-            continue;
           }
         } else {
-          if (pos_ >= end_pos_) {
+          for (; pos_ >= end_pos_; --pos_) {
             if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-            --pos_;
-            continue;
           }
         }
+      } while (MoveToSiblingNode());
+    }
 
-        if (is_end_) {
-          index_->FreePage(node_);
-          node_ = nullptr;
-          return;
-        }
-
-        if constexpr (kForward) {
-          pos_ = index_->SiblingScan(node_);
-        } else {
-          pos_ = index_->SiblingScanReverse(node_, stack_);
-        }
-        node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
+    /**
+     * @brief Move to the next (or previous) node for scanning.
+     *
+     * @retval true if this iterator moves to a sibling node.
+     * @retval false if this iterator reaches the end of the scan range.
+     * @note This function is not inlined so that `FetchRecord` keeps only the
+     * hot path for reading records in the current node.
+     */
+    [[gnu::noinline]]
+    auto
+    MoveToSiblingNode()  //
+        -> bool
+    {
+      if (is_end_) {
+        index_->FreePage(node_);
+        node_ = nullptr;
+        return false;
       }
+
+      if constexpr (kForward) {
+        pos_ = index_->SiblingScan(node_);
+      } else {
+        pos_ = index_->SiblingScanReverse(node_, stack_);
+      }
+      node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
+      return true;
     }
 
     /*########################################################################*
