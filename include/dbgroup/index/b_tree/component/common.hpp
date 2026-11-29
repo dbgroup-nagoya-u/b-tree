@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_COMMON_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_COMMON_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_COMMON_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_COMMON_HPP_
 
 // C++ standard libraries
 #include <cstddef>
@@ -29,7 +29,7 @@
 #include <dbgroup/memory/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/utility.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -163,4 +163,4 @@ VerifyPayloadLength(  //
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_COMMON_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_COMMON_HPP_

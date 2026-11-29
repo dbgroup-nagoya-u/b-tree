@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
-#define B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_
 
 // C++ standard libraries
 #include <algorithm>
@@ -45,11 +45,11 @@
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/inner_node.hpp"
-#include "dbgroup/b_tree/component/leaf_node.hpp"
-#include "dbgroup/b_tree/component/node_header.hpp"
-#include "dbgroup/b_tree/utility.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/inner_node.hpp"
+#include "dbgroup/index/b_tree/component/leaf_node.hpp"
+#include "dbgroup/index/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree
 {
@@ -1833,4 +1833,4 @@ class BTreeFixLen : public FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Del
 
 }  // namespace dbgroup::index::b_tree
 
-#endif  // B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_

@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_
 
 // C++ standard libraries
 #include <cassert>
@@ -30,9 +30,9 @@
 #include <dbgroup/lock/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/metadata.hpp"
-#include "dbgroup/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/component/node_header.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -297,4 +297,4 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_

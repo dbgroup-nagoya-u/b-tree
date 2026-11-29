@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_UTILITY_HPP_
-#define B_TREE_DBGROUP_B_TREE_UTILITY_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_UTILITY_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_UTILITY_HPP_
 
 // C++ standard libraries
 #include <cstddef>
@@ -65,4 +65,4 @@ constexpr double kDefaultInnerFillFactor = 0.9;
 
 }  // namespace dbgroup::index::b_tree
 
-#endif  // B_TREE_DBGROUP_B_TREE_UTILITY_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_UTILITY_HPP_

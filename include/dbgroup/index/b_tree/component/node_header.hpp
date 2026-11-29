@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
 #include <bit>
@@ -37,9 +37,9 @@
 #include <dbgroup/memory/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/metadata.hpp"
-#include "dbgroup/b_tree/utility.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 // we intentionally use a zero-length array for record metadata
 #pragma GCC diagnostic ignored "-Warray-bounds"
@@ -963,4 +963,4 @@ class NodeHeader
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
