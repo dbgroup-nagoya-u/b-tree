@@ -300,8 +300,7 @@ class NodeHeader
   }
 
   /**
-   * @param max_merged_size The maximum byte usage of merged nodes (without a
-   * header).
+   * @param max_merged_size The maximum size of merged nodes.
    * @return The SIX guard of a right sibling node if it can be merged into
    * this node.
    */
@@ -314,9 +313,9 @@ class NodeHeader
     if (sib_node_) {
       auto grd = sib_node_->GetGuard();
       do {
-        const size_t merged_usage = static_cast<size_t>(usage_) - hk_len_ + sib_node_->usage_;
-        assert(merged_usage < 2 * page_size_);
-        if (merged_usage > max_merged_size) break;
+        const size_t merged_size = static_cast<size_t>(Usage()) - hk_len_ + sib_node_->usage_;
+        assert(merged_size < 2 * page_size_);
+        if (merged_size > max_merged_size) break;
         six_grd = grd.TryLockSIX();
       } while (!six_grd);
     }

@@ -460,7 +460,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     meta.deleted = true;
     usage_ -= pos > 0 ? meta.rec_len + kMetaSize : 0;
     VerIncrement<kInsDelMask>(x_grd);
-    if (usage_ < min_node_size || IsAlmostEmpty()) {
+    if (this->Usage() < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
   }

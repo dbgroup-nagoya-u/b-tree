@@ -281,7 +281,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
     --rec_num_;
     usage_ -= rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-    if (usage_ < min_node_size || IsAlmostEmpty()) {
+    if (this->Usage() < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
     return child;

@@ -96,10 +96,10 @@ auto tree = BTree_t::Builder{}
 - `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
 - `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
 - `SetMinNodeSize`: Invoking a merge-operation if the size of a node becomes lower than this threshold (default: `page_size / 8` or the maximum size of merged nodes if smaller). This threshold must not exceed the maximum size of merged nodes.
-- `SetMaxMergedSize`: Merging a node with its right sibling only if their total size does not exceed this threshold (default: `page_size / 2`). This threshold must not exceed the capacity of a node (i.e., `page_size - 32`).
+- `SetMaxMergedSize`: Merging a node with its right sibling only if their total size does not exceed this threshold (default: `page_size / 2`). This threshold must not exceed the page size.
 - `SetGC`: A garbage collector shared with other indexes. If it is set, the B<sup>+</sup>-tree shares it, and so the parameters of garbage collection are ignored.
 
-The sizes of nodes for merge-operations exclude their headers. If any parameter is invalid, `Build` throws `std::invalid_argument`.
+If any parameter is invalid, `Build` throws `std::invalid_argument`.
 
 ### Read/Write APIs
 

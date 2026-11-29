@@ -147,7 +147,6 @@ class BTree
    * `page_size / 2`).
    * @throws std::invalid_argument if the page size, the maximum size of merged
    * nodes, or the size threshold for invoking a merge-operation is invalid.
-   * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
       const size_t page_size = kDefaultPageSize,
@@ -175,7 +174,6 @@ class BTree
    * @throws std::invalid_argument if the garbage collector is `nullptr`, or
    * the page size, the maximum size of merged nodes, or the size threshold for
    * invoking a merge-operation is invalid.
-   * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
       std::shared_ptr<GC> gc,
@@ -1617,7 +1615,7 @@ class BTree
     const auto level = l_child->Level() + 1;
     const auto is_empty = level == 1 ? static_cast<LeafNode*>(l_child)->IsAlmostEmpty()
                                      : static_cast<InnerNode*>(l_child)->IsAlmostEmpty();
-    const auto max_size = is_empty ? page_size_ - component::kHeaderSize : max_merged_size_;
+    const size_t max_size = is_empty ? page_size_ : max_merged_size_;
     auto r_grd = l_child->GetMergeableSib(max_size);
     if (!r_grd) {  // remove a root node if possible
       auto* const root = root_.load(kRelaxed);
@@ -1950,8 +1948,7 @@ class BTree
    * for the default value).
    * @param page_size The verified page size for each node.
    * @return The verified maximum size, or `page_size / 2` if not given.
-   * @throws std::invalid_argument if the maximum size exceeds the capacity of
-   * a node.
+   * @throws std::invalid_argument if the maximum size exceeds the page size.
    */
   [[nodiscard]]
   static auto
@@ -1962,8 +1959,8 @@ class BTree
   {
     const auto max_size = max_merged_size.value_or(  //
         static_cast<size_t>(static_cast<double>(page_size) * kDefaultMaxMergedSizeRatio));
-    if (page_size - component::kHeaderSize < max_size) [[unlikely]] {
-      throw std::invalid_argument{"The maximum size of merged nodes is too large."};
+    if (max_size > page_size) [[unlikely]] {
+      throw std::invalid_argument{"The maximum size of merged nodes exceeds the page size."};
     }
     return max_size;
   }
@@ -1991,7 +1988,8 @@ class BTree
    * @param fill_factor The ratio of records to the capacity of nodes.
    * @throws std::invalid_argument if the fill factor is not in (0, 1] or the
    * filled usage is less than the threshold for invoking a merge-operation.
-   * @note The capacity excludes the space for a header and a highest key.
+   * @note The capacity excludes the space for a header and a highest key, but
+   * the filled usage includes a header for comparing it with the threshold.
    */
   void
   VerifyFillFactor(  //
@@ -2001,7 +1999,8 @@ class BTree
       throw std::invalid_argument{"The fill factor must be in (0, 1]."};
     }
     const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
-    if (capacity * fill_factor < static_cast<double>(min_node_size_)) [[unlikely]] {
+    const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
+    if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
     }
   }
@@ -2082,7 +2081,7 @@ class BTree
   /// @brief The alignment size for each node.
   const uint32_t align_val_{static_cast<uint32_t>(GetAlignValOnVirtualPages(page_size_))};
 
-  /// @brief The maximum byte usage of merged nodes (without a header).
+  /// @brief The maximum size of merged nodes.
   /// @note This must be initialized before `min_node_size_` for verification.
   const size_t max_merged_size_{};
 
