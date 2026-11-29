@@ -10,6 +10,7 @@ This repository contains open source implementations of B<sup>+</sup>-trees for 
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
 - [Usage](#usage)
     - [Linking by CMake](#linking-by-cmake)
+    - [Construction](#construction)
     - [Read/Write APIs](#readwrite-apis)
 - [Acknowledgments](#acknowledgments)
 
@@ -77,6 +78,24 @@ target_link_libraries(
     dbgroup::b_tree
 )
 ```
+
+### Construction
+
+Use `BTree::Builder` to construct a B<sup>+</sup>-tree with non-default parameters. Parameters that are not set use their default values (see the tuning parameters above).
+
+```cpp
+using BTree_t = ::dbgroup::index::b_tree::BTree<uint64_t, uint64_t>;
+
+auto tree = BTree_t::Builder{}
+                .SetPageSize(8192)
+                .SetGCInterval(10)
+                .SetGCThreadNum(1)
+                .SetMinNodeSize(1024)
+                .SetMaxMergedSize(4096)
+                .Build();  // std::unique_ptr<BTree_t>
+```
+
+If you set a garbage collector with `SetGC`, the B<sup>+</sup>-tree shares it with other indexes, and so the parameters of garbage collection are ignored.
 
 ### Read/Write APIs
 
