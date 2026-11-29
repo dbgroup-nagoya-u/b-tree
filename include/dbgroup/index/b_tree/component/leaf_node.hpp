@@ -425,12 +425,14 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    * @brief Delete a record logically using a given position.
    *
    * @param[in] pos A position where a target record is.
+   * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
    * this node should be merged and released otherwise.
    */
   void
   Delete(  //
       const int32_t pos,
+      const size_t min_node_size,
       SIXGuard& six_grd) noexcept
   {
     auto& meta = meta_arr_[pos];
@@ -438,7 +440,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     meta.deleted = true;
     usage_ -= pos > 0 ? meta.rec_len + kMetaSize : 0;
     VerIncrement<kInsDelMask>(x_grd);
-    if (this->NeedMerge()) {
+    if (usage_ < min_node_size) {
       six_grd = x_grd.DowngradeToSIX();
     }
   }

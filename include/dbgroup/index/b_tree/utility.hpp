@@ -36,6 +36,19 @@ constexpr uint32_t kInsDelMask = 0xFFFF'FC00U;
 /// @brief A bit mask for extracting SMO versions.
 constexpr uint32_t kSMOMask = 0xFFF0'0000U;
 
+/// @brief The default fill factor of leaf nodes for bulkloading.
+constexpr double kDefaultLeafFillFactor = 0.9;
+
+/// @brief The default fill factor of inner nodes for bulkloading.
+constexpr double kDefaultInnerFillFactor = 0.9;
+
+/// @brief The default ratio of the size threshold for invoking a
+/// merge-operation to page sizes.
+constexpr double kDefaultMinNodeSizeRatio = 0.125;
+
+/// @brief The default ratio of the maximum size of merged nodes to page sizes.
+constexpr double kDefaultMaxMergedSizeRatio = 0.5;
+
 /*############################################################################*
  * Tuning parameters for B+trees
  *############################################################################*/
@@ -54,14 +67,6 @@ constexpr size_t kDefaultGCTime = (B_TREE_DEFAULT_GC_INTERVAL);
 
 /// @brief The default number of worker threads for garbage collection.
 constexpr size_t kDefaultGCThreadNum = (B_TREE_DEFAULT_GC_THREADS);
-
-/// @brief The default fill factor of leaf nodes for bulkloading.
-/// @note Leaf nodes keep free space for subsequent insertions to avoid
-/// splitting them immediately.
-constexpr double kDefaultLeafFillFactor = 0.75;
-
-/// @brief The default fill factor of inner nodes for bulkloading.
-constexpr double kDefaultInnerFillFactor = 0.9;
 
 }  // namespace dbgroup::index::b_tree
 

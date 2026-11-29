@@ -246,6 +246,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @brief Delete a down link physically using a given position.
    *
    * @param[in] pos A position where a target record is.
+   * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
    * this node should be merged and released otherwise.
    * @return The deleted child node.
@@ -253,6 +254,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
   auto
   DeleteChild(  //
       const int32_t pos,
+      const size_t min_node_size,
       SIXGuard& six_grd) noexcept  //
       -> Header*
   {
@@ -266,7 +268,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
     --rec_num_;
     usage_ -= rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-    if (this->NeedMerge()) {
+    if (usage_ < min_node_size) {
       six_grd = x_grd.DowngradeToSIX();
     }
     return child;

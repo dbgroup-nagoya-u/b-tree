@@ -93,6 +93,7 @@
     "B_TREE",
     "bugprone",
     "bulkload",
+    "bulkloading",
     "Constexpr",
     "cppcoreguidelines",
     "ctest",

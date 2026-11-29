@@ -131,13 +131,23 @@ class BTree
    * @param page_size The page size for each node.
    * @param gc_interval_ms The interval of garbage collection in milliseconds.
    * @param gc_thread_num The number of worker threads for garbage collection.
-   * @throws std::invalid_argument if the page size is invalid.
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (default: `page_size / 8`).
+   * @param max_merged_size The maximum size of merged nodes (default:
+   * `page_size / 2`).
+   * @throws std::invalid_argument if the page size or the maximum size of
+   * merged nodes is invalid.
+   * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
       const size_t page_size = kDefaultPageSize,
       const size_t gc_interval_ms = kDefaultGCTime,
-      const size_t gc_thread_num = kDefaultGCThreadNum)
+      const size_t gc_thread_num = kDefaultGCThreadNum,
+      const std::optional<size_t> min_node_size = std::nullopt,
+      const std::optional<size_t> max_merged_size = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_)}
+      , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
   }
@@ -147,12 +157,22 @@ class BTree
    *
    * @param gc A shared garbage collector for reusing internal pages.
    * @param page_size The page size for each node.
-   * @throws std::invalid_argument if the page size is invalid.
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (default: `page_size / 8`).
+   * @param max_merged_size The maximum size of merged nodes (default:
+   * `page_size / 2`).
+   * @throws std::invalid_argument if the page size or the maximum size of
+   * merged nodes is invalid.
+   * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
       const std::shared_ptr<GC>& gc,
-      const size_t page_size = kDefaultPageSize)
+      const size_t page_size = kDefaultPageSize,
+      const std::optional<size_t> min_node_size = std::nullopt,
+      const std::optional<size_t> max_merged_size = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_)}
+      , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , gc_{gc}
   {
   }
@@ -530,7 +550,7 @@ class BTree
           if (!found || deleted) return false;
         }
         node->CopyOldPayload(pos, old);
-        node->Delete(pos, six_grd);
+        node->Delete(pos, min_node_size_, six_grd);
         if (six_grd) {
           TryMerge(stack, node, std::move(six_grd));
         }
@@ -1406,7 +1426,7 @@ class BTree
       SIXGuard l_grd)
   {
     const auto level = l_child->Level() + 1;
-    auto&& r_grd = l_child->GetMergeableSib();
+    auto&& r_grd = l_child->GetMergeableSib(max_merged_size_);
     if (!r_grd) {  // remove a root node if possible
       auto* const root = root_.load(kRelaxed);
       if (root == l_child && root->IsRemovable()) {
@@ -1435,7 +1455,7 @@ class BTree
         assert(found && pos > 0);
       }
 
-      auto* const r_child = node->DeleteChild(pos, six_grd);
+      auto* const r_child = node->DeleteChild(pos, min_node_size_, six_grd);
       l_child->Merge(l_grd, r_child, r_grd);
       if (six_grd) {
         TryMerge(stack, node, std::move(six_grd));
@@ -1676,6 +1696,50 @@ class BTree
   }
 
   /**
+   * @brief Verify a given size threshold for invoking a merge-operation.
+   *
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (`std::nullopt` for the default value).
+   * @param page_size The verified page size for each node.
+   * @return The given threshold, or `page_size / 8` if not given.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyMinNodeSize(  //
+      const std::optional<size_t> min_node_size,
+      const size_t page_size)  //
+      -> size_t
+  {
+    return min_node_size.value_or(  //
+        static_cast<size_t>(static_cast<double>(page_size) * kDefaultMinNodeSizeRatio));
+  }
+
+  /**
+   * @brief Verify a given maximum size of merged nodes.
+   *
+   * @param max_merged_size The maximum size of merged nodes (`std::nullopt`
+   * for the default value).
+   * @param page_size The verified page size for each node.
+   * @return The verified maximum size, or `page_size / 2` if not given.
+   * @throws std::invalid_argument if the maximum size exceeds the capacity of
+   * a node.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyMaxMergedSize(  //
+      const std::optional<size_t> max_merged_size,
+      const size_t page_size)  //
+      -> size_t
+  {
+    const auto max_size = max_merged_size.value_or(  //
+        static_cast<size_t>(static_cast<double>(page_size) * kDefaultMaxMergedSizeRatio));
+    if (page_size - component::kHeaderSize < max_size) [[unlikely]] {
+      throw std::invalid_argument{"The maximum size of merged nodes is too large."};
+    }
+    return max_size;
+  }
+
+  /**
    * @brief Check whether this index is empty for bulkloading.
    *
    * @throws std::logic_error if this index is not empty.
@@ -1708,8 +1772,7 @@ class BTree
       throw std::invalid_argument{"The fill factor must be in (0, 1]."};
     }
     const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
-    const uint32_t min_usage = (page_size_ / k8) - component::kHeaderSize;  // see `NeedMerge`
-    if (capacity * fill_factor < min_usage) [[unlikely]] {
+    if (capacity * fill_factor < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
     }
   }
@@ -1789,6 +1852,12 @@ class BTree
 
   /// @brief The alignment size for each node.
   const uint32_t align_val_{static_cast<uint32_t>(GetAlignValOnVirtualPages(page_size_))};
+
+  /// @brief The size threshold for invoking a merge-operation.
+  const size_t min_node_size_{};
+
+  /// @brief The maximum byte usage of merged nodes (without a header).
+  const size_t max_merged_size_{};
 
   /// @brief A garbage collector.
   std::shared_ptr<GC> gc_{};

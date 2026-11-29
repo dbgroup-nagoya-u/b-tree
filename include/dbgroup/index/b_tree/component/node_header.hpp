@@ -300,19 +300,23 @@ class NodeHeader
   }
 
   /**
-   * @return The SIX guard of a right sibling node.
+   * @param max_merged_size The maximum byte usage of merged nodes (without a
+   * header).
+   * @return The SIX guard of a right sibling node if it can be merged into
+   * this node.
    */
   auto
-  GetMergeableSib()  //
+  GetMergeableSib(                   //
+      const size_t max_merged_size)  //
       -> SIXGuard
   {
     SIXGuard six_grd{};
     if (sib_node_) {
       auto&& grd = sib_node_->GetGuard();
       do {
-        const auto merged_usage = usage_ - hk_len_ + sib_node_->usage_;
+        const size_t merged_usage = static_cast<size_t>(usage_) - hk_len_ + sib_node_->usage_;
         assert(merged_usage < 2 * page_size_);
-        if (kHeaderSize + merged_usage >= page_size_ * 0.75) break;  // NOLINT
+        if (merged_usage > max_merged_size) break;
         six_grd = grd.TryLockSIX();
       } while (!six_grd);
     }
@@ -719,18 +723,6 @@ class NodeHeader
     ++rec_num_;
     usage_ += rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-  }
-
-  /**
-   * @retval true if this node should be merged.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  constexpr auto
-  NeedMerge() const noexcept  //
-      -> bool
-  {
-    return Usage() < page_size_ / k8;
   }
 
   /**
