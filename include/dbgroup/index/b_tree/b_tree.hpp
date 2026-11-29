@@ -140,11 +140,11 @@ class BTree
    * @param gc_interval_ms The interval of garbage collection in milliseconds.
    * @param gc_thread_num The number of worker threads for garbage collection.
    * @param min_node_size The size threshold for invoking a merge-operation
-   * (default: `page_size / 8`).
+   * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
-   * @throws std::invalid_argument if the page size or the maximum size of
-   * merged nodes is invalid.
+   * @throws std::invalid_argument if the page size, the maximum size of merged
+   * nodes, or the size threshold for invoking a merge-operation is invalid.
    * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
@@ -154,8 +154,8 @@ class BTree
       const std::optional<size_t> min_node_size = std::nullopt,
       const std::optional<size_t> max_merged_size = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
-      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
   }
@@ -167,11 +167,12 @@ class BTree
    * internal pages.
    * @param page_size The page size for each node.
    * @param min_node_size The size threshold for invoking a merge-operation
-   * (default: `page_size / 8`).
+   * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
    * @throws std::invalid_argument if the garbage collector is `nullptr`, or
-   * the page size or the maximum size of merged nodes is invalid.
+   * the page size, the maximum size of merged nodes, or the size threshold for
+   * invoking a merge-operation is invalid.
    * @note The sizes of nodes for structure modifications exclude headers.
    */
   explicit BTree(  //
@@ -180,8 +181,8 @@ class BTree
       const std::optional<size_t> min_node_size = std::nullopt,
       const std::optional<size_t> max_merged_size = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
-      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
       , gc_{VerifyGC(std::move(gc))}
   {
   }
@@ -1899,17 +1900,33 @@ class BTree
    * @param min_node_size The size threshold for invoking a merge-operation
    * (`std::nullopt` for the default value).
    * @param page_size The verified page size for each node.
-   * @return The given threshold, or `page_size / 8` if not given.
+   * @param max_merged_size The verified maximum size of merged nodes.
+   * @return The verified threshold, or `page_size / 8` (or `max_merged_size`
+   * if smaller) if not given.
+   * @throws std::invalid_argument if the threshold exceeds the maximum size of
+   * merged nodes.
+   * @note A node whose usage is between the maximum size of merged nodes and
+   * the threshold would try merging on every deletion but always fail, so the
+   * threshold must not exceed the maximum size.
    */
   [[nodiscard]]
   static auto
   VerifyMinNodeSize(  //
       const std::optional<size_t> min_node_size,
-      const size_t page_size)  //
+      const size_t page_size,
+      const size_t max_merged_size)  //
       -> size_t
   {
-    return min_node_size.value_or(  //
-        static_cast<size_t>(static_cast<double>(page_size) * kDefaultMinNodeSizeRatio));
+    if (!min_node_size) {
+      const auto def_size =
+          static_cast<size_t>(static_cast<double>(page_size) * kDefaultMinNodeSizeRatio);
+      return std::min(def_size, max_merged_size);
+    }
+    if (*min_node_size > max_merged_size) [[unlikely]] {
+      throw std::invalid_argument{
+          "The size threshold for merging must not exceed the maximum size of merged nodes."};
+    }
+    return *min_node_size;
   }
 
   /**
@@ -2051,11 +2068,12 @@ class BTree
   /// @brief The alignment size for each node.
   const uint32_t align_val_{static_cast<uint32_t>(GetAlignValOnVirtualPages(page_size_))};
 
+  /// @brief The maximum byte usage of merged nodes (without a header).
+  /// @note This must be initialized before `min_node_size_` for verification.
+  const size_t max_merged_size_{};
+
   /// @brief The size threshold for invoking a merge-operation.
   const size_t min_node_size_{};
-
-  /// @brief The maximum byte usage of merged nodes (without a header).
-  const size_t max_merged_size_{};
 
   /// @brief A garbage collector.
   std::shared_ptr<GC> gc_{};
