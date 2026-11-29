@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -130,15 +131,15 @@ class BTree
    * @param page_size The page size for each node.
    * @param gc_interval_ms The interval of garbage collection in milliseconds.
    * @param gc_thread_num The number of worker threads for garbage collection.
+   * @throws std::invalid_argument if the page size is invalid.
    */
   explicit BTree(  //
       const size_t page_size = kDefaultPageSize,
       const size_t gc_interval_ms = kDefaultGCTime,
       const size_t gc_thread_num = kDefaultGCThreadNum)
-      : page_size_{static_cast<uint32_t>(page_size)}
+      : page_size_{VerifyPageSize(page_size)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
-    VerifyPageSize();
   }
 
   /**
@@ -146,14 +147,14 @@ class BTree
    *
    * @param gc A shared garbage collector for reusing internal pages.
    * @param page_size The page size for each node.
+   * @throws std::invalid_argument if the page size is invalid.
    */
   explicit BTree(  //
       const std::shared_ptr<GC>& gc,
       const size_t page_size = kDefaultPageSize)
-      : page_size_{static_cast<uint32_t>(page_size)}
+      : page_size_{VerifyPageSize(page_size)}
       , gc_{gc}
   {
-    VerifyPageSize();
   }
 
   BTree(const BTree&) = delete;
@@ -1640,28 +1641,38 @@ class BTree
   /**
    * @brief Verify that each node can store records of the maximum size.
    *
-   * @throw std::runtime_error if the page size is not a power of two in [512,
-   * 65536] or too small for the maximum record size.
+   * @param page_size The page size for each node.
+   * @return The verified page size.
+   * @throws std::invalid_argument if the page size is not a power of two in
+   * [512, 65536] or too small for the maximum record size.
    * @note The maximum record size must be at most a third of the usable space
    * in a node, which guarantees that a split leaves at least one record in
    * each node.
+   * @note This function is called in the member initializer lists so that the
+   * page size is verified before allocating a root node.
    */
-  void
-  VerifyPageSize() const
+  [[nodiscard]]
+  static auto
+  VerifyPageSize(              //
+      const size_t page_size)  //
+      -> uint32_t
   {
+    if (page_size < k512 || k64Ki < page_size || std::popcount(page_size) > 1) [[unlikely]] {
+      throw std::invalid_argument{"The page size must be 512, 1024, 2048, ..., or 65536."};
+    }
+
     constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
     constexpr uint32_t kMaxRecSize =  // a child pointer is the payload of inner nodes
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
+    const auto size = static_cast<uint32_t>(page_size);
     const uint32_t max_split_size = component::kHeaderSize  // NOLINTBEGIN
-                                    + (page_size_ - component::kHeaderSize) * 0.75
-                                    + kMaxRecSize * 0.5 + kMaxKeySize;  // NOLINTEND
-    if (max_split_size > page_size_ || kMaxRecSize > (page_size_ - component::kHeaderSize) / 3) {
-      throw std::runtime_error{"The page size is too small to store records."};
+                                    + (size - component::kHeaderSize) * 0.75 + kMaxRecSize * 0.5
+                                    + kMaxKeySize;  // NOLINTEND
+    if (max_split_size > size || kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
+      throw std::invalid_argument{"The page size is too small to store records."};
     }
-    if (page_size_ < k512 || k64Ki < page_size_ || std::popcount(page_size_) > 1) {
-      throw std::runtime_error{"The page size must be 512, 1024, 2048, ..., or 65536."};
-    }
+    return size;
   }
 
   /**
