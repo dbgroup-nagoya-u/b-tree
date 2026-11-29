@@ -57,7 +57,7 @@ include(FetchContent)
 FetchContent_Declare(
   index_fixtures
   GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/index-fixtures.git"
-  GIT_TAG "97c859f2583c65e64fc2429d0a060b16bafdeaa6" # v0.4.0
+  GIT_TAG "develop" # v0.x.0
 )
 FetchContent_MakeAvailable(index_fixtures)
 

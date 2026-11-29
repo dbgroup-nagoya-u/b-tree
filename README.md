@@ -28,8 +28,8 @@ sudo apt update && sudo apt install -y \
 
 #### Tuning Parameters
 
-- `B_TREE_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `32`).
-- `B_TREE_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `32`).
+- `B_TREE_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `256`).
+- `B_TREE_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `256`).
 
 #### Build Options for Unit Testing
 
@@ -78,7 +78,7 @@ target_link_libraries(
 
 ### Construction
 
-Use `BTree::Builder` to construct a B<sup>+</sup>-tree with non-default parameters. Parameters that are not set use their default values (see the tuning parameters above).
+Use `BTree::Builder` to construct a B<sup>+</sup>-tree with non-default parameters. Parameters that are not set use their default values.
 
 ```cpp
 using BTree_t = ::dbgroup::index::b_tree::BTree<uint64_t, uint64_t>;
@@ -92,7 +92,14 @@ auto tree = BTree_t::Builder{}
                 .Build();  // std::unique_ptr<BTree_t>
 ```
 
-If you set a garbage collector with `SetGC`, the B<sup>+</sup>-tree shares it with other indexes, and so the parameters of garbage collection are ignored.
+- `SetPageSize`: The page size for each node (default: `4096`). This must be a power of two in [512, 65536] and large enough to store records of the maximum size.
+- `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
+- `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
+- `SetMinNodeSize`: Invoking a merge-operation if the size of a node becomes lower than this threshold (default: `page_size / 8` or the maximum size of merged nodes if smaller). This threshold must not exceed the maximum size of merged nodes.
+- `SetMaxMergedSize`: Merging a node with its right sibling only if their total size does not exceed this threshold (default: `page_size / 2`). This threshold must not exceed the capacity of a node (i.e., `page_size - 32`).
+- `SetGC`: A garbage collector shared with other indexes. If it is set, the B<sup>+</sup>-tree shares it, and so the parameters of garbage collection are ignored.
+
+The sizes of nodes for merge-operations exclude their headers. If any parameter is invalid, `Build` throws `std::invalid_argument`.
 
 ### Read/Write APIs
 

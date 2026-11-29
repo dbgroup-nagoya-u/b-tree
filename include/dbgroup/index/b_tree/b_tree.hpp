@@ -136,9 +136,11 @@ class BTree
   /**
    * @brief Construct a new tree.
    *
-   * @param page_size The page size for each node.
-   * @param gc_interval_ms The interval of garbage collection in milliseconds.
-   * @param gc_thread_num The number of worker threads for garbage collection.
+   * @param page_size The page size for each node (default: `kDefaultPageSize`).
+   * @param gc_interval_ms The interval of garbage collection in milliseconds
+   * (default: `kDefaultGCTime`).
+   * @param gc_thread_num The number of worker threads for garbage collection
+   * (default: `kDefaultGCThreadNum`).
    * @param min_node_size The size threshold for invoking a merge-operation
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
@@ -165,7 +167,7 @@ class BTree
    *
    * @param gc A garbage collector shared with other indexes for reusing
    * internal pages.
-   * @param page_size The page size for each node.
+   * @param page_size The page size for each node (default: `kDefaultPageSize`).
    * @param min_node_size The size threshold for invoking a merge-operation
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
@@ -762,7 +764,7 @@ class BTree
       return *this;
     }
 
-    // forbit copying
+    // forbid copying
     Iterator(const Iterator&) = delete;
     auto operator=(const Iterator&) -> Iterator& = delete;
 

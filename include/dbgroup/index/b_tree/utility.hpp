@@ -43,7 +43,7 @@ constexpr size_t kDefaultGCTime = 100;
 constexpr size_t kDefaultGCThreadNum = 1;
 
 /// @brief The default page size of each node.
-constexpr size_t kDefaultPageSize = 2048;
+constexpr size_t kDefaultPageSize = 4096;
 
 /// @brief The default fill factor of leaf nodes for bulkloading.
 constexpr double kDefaultLeafFillFactor = 0.9;
