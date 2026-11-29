@@ -1418,6 +1418,9 @@ class BTree
    * @param[in,out] stack A stack of traversed nodes.
    * @param[in] l_child A left child (to be merged) node.
    * @param[in] l_grd The SIX guard instance of a given child node.
+   * @note If a given node has no live records (leaf nodes) or only one child
+   * (inner nodes), this function ignores `max_merged_size_` and merges its
+   * sibling as long as the merged node fits in a page.
    */
   void
   TryMerge(  //
@@ -1426,7 +1429,10 @@ class BTree
       SIXGuard l_grd)
   {
     const auto level = l_child->Level() + 1;
-    auto&& r_grd = l_child->GetMergeableSib(max_merged_size_);
+    const auto is_empty = level == 1 ? static_cast<LeafNode*>(l_child)->IsAlmostEmpty()
+                                     : static_cast<InnerNode*>(l_child)->IsAlmostEmpty();
+    const auto max_size = is_empty ? page_size_ - component::kHeaderSize : max_merged_size_;
+    auto&& r_grd = l_child->GetMergeableSib(max_size);
     if (!r_grd) {  // remove a root node if possible
       auto* const root = root_.load(kRelaxed);
       if (root == l_child && root->IsRemovable()) {

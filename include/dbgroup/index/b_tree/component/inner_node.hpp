@@ -131,6 +131,18 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    *##########################################################################*/
 
   /**
+   * @retval true if this node has only one child.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  constexpr auto
+  IsAlmostEmpty() const noexcept  //
+      -> bool
+  {
+    return rec_num_ <= 1;
+  }
+
+  /**
    * @param pos The position of a target child.
    * @return A child node in a given position.
    */
@@ -248,7 +260,8 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @param[in] pos A position where a target record is.
    * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
-   * this node should be merged and released otherwise.
+   * this node should be merged (i.e., its usage is less than `min_node_size`
+   * or it becomes almost empty) and released otherwise.
    * @return The deleted child node.
    */
   auto
@@ -268,7 +281,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
     --rec_num_;
     usage_ -= rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-    if (usage_ < min_node_size) {
+    if (usage_ < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
     return child;

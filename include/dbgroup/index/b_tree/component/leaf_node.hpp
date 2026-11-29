@@ -62,6 +62,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
 
   // header members used in this class
   using Header::GetKey;
+  using Header::hk_len_;
   using Header::kLess;
   using Header::leftmost_;
   using Header::meta_arr_;
@@ -98,6 +99,24 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   /*##########################################################################*
    * Public getters
    *##########################################################################*/
+
+  /**
+   * @retval true if this node has no live records.
+   * @retval false otherwise.
+   * @note The lowest record remains even if it has been logically deleted, and
+   * only it is counted in `usage_` among deleted records. Thus, this node is
+   * empty if the lowest record has been deleted and `usage_` consists of only
+   * the record and a highest key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  IsAlmostEmpty() const noexcept  //
+      -> bool
+  {
+    if (rec_num_ == 0) return true;
+    const auto meta = meta_arr_[0];
+    return meta.deleted && usage_ == hk_len_ + meta.rec_len + kMetaSize;
+  }
 
   /**
    * @return The lowest key.
@@ -427,7 +446,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    * @param[in] pos A position where a target record is.
    * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
-   * this node should be merged and released otherwise.
+   * this node should be merged (i.e., its usage is less than `min_node_size`
+   * or it becomes almost empty) and released otherwise.
    */
   void
   Delete(  //
@@ -440,7 +460,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     meta.deleted = true;
     usage_ -= pos > 0 ? meta.rec_len + kMetaSize : 0;
     VerIncrement<kInsDelMask>(x_grd);
-    if (usage_ < min_node_size) {
+    if (usage_ < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
   }
