@@ -277,7 +277,7 @@ class NodeHeader
    */
   [[nodiscard]]
   auto
-  GetGuard()  //
+  GetGuard() noexcept  //
       -> Lock::OptGuard
   {
     return lock_.GetVersion();
@@ -306,8 +306,8 @@ class NodeHeader
    * this node.
    */
   auto
-  GetMergeableSib(                   //
-      const size_t max_merged_size)  //
+  GetMergeableSib(                            //
+      const size_t max_merged_size) noexcept  //
       -> SIXGuard
   {
     SIXGuard six_grd{};
@@ -371,7 +371,7 @@ class NodeHeader
   void
   Remove(  //
       SIXGuard& six_grd,
-      NodeHeader* const next = nullptr)
+      NodeHeader* const next = nullptr) noexcept
   {
     auto&& x_grd = six_grd.UpgradeToX();
     removed_ = true;
@@ -786,7 +786,7 @@ class NodeHeader
    */
   void
   FreeNode(  //
-      void* const page)
+      void* const page) noexcept
   {
     ::operator delete(page, static_cast<std::align_val_t>(align_val_));
   }

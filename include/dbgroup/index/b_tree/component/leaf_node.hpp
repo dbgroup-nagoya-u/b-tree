@@ -354,7 +354,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t key_len,
       const void* const payload,
       const size_t pay_len,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     if (found && ReuseRecord(pos, key, key_len, payload, pay_len, six_grd)) return;
 
@@ -401,7 +401,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t pay_len,
       Buf* const old,
       Merger<Payload, T> merger,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     constexpr uint32_t kMaxPaySize = MaxPaySize<Payload>();
 
@@ -531,7 +531,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t key_len,
       const void* const payload,
       const size_t pay_len,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     if (ReuseRecord(pos, key, key_len, payload, pay_len, six_grd)) return;
     if (!this->HasSpace(key_len + pay_len + kMetaSize)) return;

@@ -244,7 +244,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
       const Key& key,
       const size_t key_len,
       const Header* const child,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     const auto total_len = key_len + kPtrSize + kMetaSize;
     if (!this->HasSpace(total_len)) return;

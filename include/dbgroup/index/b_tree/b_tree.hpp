@@ -742,6 +742,11 @@ class BTree
         Iterator&& rhs) noexcept  //
         -> Iterator&
     {
+      if (this == &rhs) return *this;
+
+      if (index_ && node_) {  // release the current node before taking over
+        index_->FreePage(node_);
+      }
       node_ = std::exchange(rhs.node_, nullptr);
       pos_ = rhs.pos_;
       end_pos_ = rhs.end_pos_;
@@ -792,7 +797,7 @@ class BTree
      * @retval 2nd: A payload indicated by the iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     operator*() const noexcept  //
         -> std::pair<Key, Payload>
     {
@@ -822,7 +827,7 @@ class BTree
      * @return A key indicated by the iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     GetKey() const noexcept  //
         -> Key
     {
@@ -841,7 +846,7 @@ class BTree
      * this iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     GetPayload() const noexcept  //
         -> Payload
     {
@@ -1229,7 +1234,7 @@ class BTree
    */
   void
   FreePage(  //
-      void* const page) const
+      void* const page) const noexcept
   {
     ::operator delete(page, static_cast<std::align_val_t>(align_val_));
   }
@@ -1250,7 +1255,7 @@ class BTree
       NodeHeader*& node,
       OptGuard& grd,
       const Key& key,
-      const bool reverse = false)  //
+      const bool reverse = false) noexcept  //
       -> bool
   {
     uint32_t i = 0;
