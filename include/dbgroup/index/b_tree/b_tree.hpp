@@ -799,7 +799,7 @@ class BTree
     [[nodiscard]]
     auto
     operator*() const noexcept  //
-        -> std::pair<Key, Payload>
+        -> std::pair<ReadOnly<Key>, ReadOnly<Payload>>
     {
       return {GetKey(), GetPayload()};
     }
@@ -829,13 +829,13 @@ class BTree
     [[nodiscard]]
     auto
     GetKey() const noexcept  //
-        -> Key
+        -> ReadOnly<Key>
     {
-      auto* const addr = std::bit_cast<void*>(&key_[0]);
+      const auto* const addr = std::bit_cast<const void*>(&key_[0]);
       if constexpr (IsVarLenData<Key>()) {
-        return std::bit_cast<Key>(addr);
+        return std::bit_cast<ReadOnly<Key>>(addr);
       } else {
-        return *std::bit_cast<Key*>(addr);
+        return *std::bit_cast<const Key*>(addr);
       }
     }
 
@@ -848,13 +848,13 @@ class BTree
     [[nodiscard]]
     auto
     GetPayload() const noexcept  //
-        -> Payload
+        -> ReadOnly<Payload>
     {
-      auto* const addr = std::bit_cast<void*>(&payload_[0]);
+      const auto* const addr = std::bit_cast<const void*>(&payload_[0]);
       if constexpr (IsVarLenData<Payload>()) {
-        return std::bit_cast<Payload>(addr);
+        return std::bit_cast<ReadOnly<Payload>>(addr);
       } else {
-        return *std::bit_cast<Payload*>(addr);
+        return *std::bit_cast<const Payload*>(addr);
       }
     }
 
