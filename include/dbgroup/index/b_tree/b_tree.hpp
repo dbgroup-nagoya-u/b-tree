@@ -255,6 +255,7 @@ class BTree
    * @return An iterator for accessing the records in forward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
    */
+  [[nodiscard]]
   auto
   Scan(  //
       const ScanKey& begin_key = std::nullopt,
@@ -300,6 +301,7 @@ class BTree
    * @return An iterator for accessing the records in backward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
    */
+  [[nodiscard]]
   auto
   ScanBackward(  //
       const ScanKey& begin_key = std::nullopt,
