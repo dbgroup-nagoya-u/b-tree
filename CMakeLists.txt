@@ -81,7 +81,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   # Build unit tests if required
   #----------------------------------------------------------------------------#
 
-  option(B_TREE_BUILD_TESTS, "Building unit tests for this library if ON." OFF)
+  option(B_TREE_BUILD_TESTS "Building unit tests for this library if ON." OFF)
   if(${B_TREE_BUILD_TESTS})
     # enable CTest
     enable_testing()
