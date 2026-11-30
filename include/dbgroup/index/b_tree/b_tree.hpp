@@ -14,18 +14,21 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
-#define B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_
 
 // C++ standard libraries
+#include <algorithm>
+#include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
-#include <thread>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -33,6 +36,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
@@ -41,11 +45,11 @@
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/inner_node.hpp"
-#include "dbgroup/b_tree/component/leaf_node.hpp"
-#include "dbgroup/b_tree/component/node_header.hpp"
-#include "dbgroup/b_tree/utility.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/inner_node.hpp"
+#include "dbgroup/index/b_tree/component/leaf_node.hpp"
+#include "dbgroup/index/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree
 {
@@ -91,9 +95,8 @@ class BTree
   template <class Entry>
   using BulkIter = typename std::vector<Entry>::const_iterator;
   using NodeEntry = std::tuple<Key, NodeHeader*, size_t>;
-  using BulkResult = std::pair<uint32_t, std::vector<NodeEntry>>;
-  using BulkPromise = std::promise<BulkResult>;
-  using BulkFuture = std::future<BulkResult>;
+  struct BulkNodes;
+  using BulkResult = std::tuple<uint32_t, std::vector<NodeEntry>, BulkNodes>;
 
  public:
   /*##########################################################################*
@@ -118,6 +121,14 @@ class BTree
   template <bool kForward = true>
   class Iterator;
 
+  /**
+   * @brief A class for constructing B+trees with given parameters.
+   *
+   * If a garbage collector is given, the built B+tree shares it, and so the
+   * parameters of garbage collection are ignored.
+   */
+  class Builder;
+
   /*##########################################################################*
    * Public constructors and assignment operators
    *##########################################################################*/
@@ -125,33 +136,55 @@ class BTree
   /**
    * @brief Construct a new tree.
    *
-   * @param page_size The page size for each node.
-   * @param gc_interval_ms The interval of garbage collection in milliseconds.
-   * @param gc_thread_num The number of worker threads for garbage collection.
+   * @param page_size The page size for each node (default: `kDefaultPageSize`).
+   * @param gc_interval_ms The interval of garbage collection in milliseconds
+   * (default: `kDefaultGCTime`).
+   * @param gc_thread_num The number of worker threads for garbage collection
+   * (default: `kDefaultGCThreadNum`).
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (default: `page_size / 8` or `max_merged_size` if smaller).
+   * @param max_merged_size The maximum size of merged nodes (default:
+   * `page_size / 2`).
+   * @throws std::invalid_argument if the page size, the maximum size of merged
+   * nodes, or the size threshold for invoking a merge-operation is invalid.
    */
   explicit BTree(  //
       const size_t page_size = kDefaultPageSize,
       const size_t gc_interval_ms = kDefaultGCTime,
-      const size_t gc_thread_num = kDefaultGCThreadNum)
-      : page_size_{static_cast<uint32_t>(page_size)}
+      const size_t gc_thread_num = kDefaultGCThreadNum,
+      const std::optional<size_t> min_node_size = std::nullopt,
+      const std::optional<size_t> max_merged_size = std::nullopt)
+      : page_size_{VerifyPageSize(page_size)}
+      , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
-    VerifyPageSize();
   }
 
   /**
    * @brief Construct a new tree.
    *
-   * @param gc A shared garbage collector for reusing internal pages.
-   * @param page_size The page size for each node.
+   * @param gc A garbage collector shared with other indexes for reusing
+   * internal pages.
+   * @param page_size The page size for each node (default: `kDefaultPageSize`).
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (default: `page_size / 8` or `max_merged_size` if smaller).
+   * @param max_merged_size The maximum size of merged nodes (default:
+   * `page_size / 2`).
+   * @throws std::invalid_argument if the garbage collector is `nullptr`, or
+   * the page size, the maximum size of merged nodes, or the size threshold for
+   * invoking a merge-operation is invalid.
    */
   explicit BTree(  //
-      const std::shared_ptr<GC>& gc,
-      const size_t page_size = kDefaultPageSize)
-      : page_size_{static_cast<uint32_t>(page_size)}
-      , gc_{gc}
+      std::shared_ptr<GC> gc,
+      const size_t page_size = kDefaultPageSize,
+      const std::optional<size_t> min_node_size = std::nullopt,
+      const std::optional<size_t> max_merged_size = std::nullopt)
+      : page_size_{VerifyPageSize(page_size)}
+      , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
+      , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
+      , gc_{VerifyGC(std::move(gc))}
   {
-    VerifyPageSize();
   }
 
   BTree(const BTree&) = delete;
@@ -185,22 +218,24 @@ class BTree
    * @param[out] out A buffer for storing a read payload (ignored if nullptr).
    * @retval true if the key exists.
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
    * @note If this function returns false, the contents of `out` are
    * unspecified.
    */
   auto
   Read(  //
       const Key& key,
-      [[maybe_unused]] const size_t key_len,
+      const size_t key_len,
       PayloadBuf* const out)  //
       -> bool
   {
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    VerifyKeyLength(key_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       const auto [found, deleted, pos] = node->CheckUniqueness(key);
       const auto exist = found && !deleted;
@@ -218,15 +253,17 @@ class BTree
    * @param begin_key A pair of a begin key and its openness (true=closed).
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in forward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
    */
   auto
   Scan(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)
   {
+    VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
-    auto&& gc_grd = gc_->CreateEpochGuard();
+    auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
@@ -234,7 +271,7 @@ class BTree
     if (begin_key) {
       const auto& [key, _, closed] = *begin_key;
       while (true) {
-        auto&& [tmp_node, grd] = SearchNode(stack, key);
+        auto [tmp_node, grd] = SearchNode(stack, key);
         std::memcpy(tmp_page, tmp_node, page_size_);
         if (grd.VerifyVersion(kNoMask)) break;
         stack.emplace_back(tmp_node);
@@ -243,7 +280,7 @@ class BTree
       const auto [found, deleted, pos] = node->CheckUniqueness(key);
       begin_pos = pos + static_cast<int32_t>(found && !closed);
     } else {
-      auto&& [tmp_node, grd] = SearchLeftmostLeaf(stack);
+      auto [tmp_node, grd] = SearchLeftmostLeaf(stack);
       do {
         std::memcpy(tmp_page, tmp_node, page_size_);
       } while (!grd.VerifyVersion(kNoMask));
@@ -261,15 +298,17 @@ class BTree
    * @param begin_key A pair of a begin key and its openness (true=closed).
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in backward order.
+   * @throws std::invalid_argument if the length of a given key is invalid.
    */
   auto
   ScanBackward(  //
       const ScanKey& begin_key = std::nullopt,
       const ScanKey& end_key = std::nullopt)
   {
+    VerifyScanKeys(begin_key, end_key);
     LeafNode* node;
     int32_t begin_pos;
-    auto&& gc_grd = gc_->CreateEpochGuard();
+    auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack{};
     stack.reserve(kInitialHeight);
@@ -313,6 +352,7 @@ class BTree
    * @param payload A target payload.
    * @param pay_len The length of a target payload.
    * @param merger A function for merging payloads.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note This function is the alias of `Upsert`.
    */
   void
@@ -337,6 +377,7 @@ class BTree
    * @param[in] merger A function for merging payloads.
    * @retval true if an existing record is updated.
    * @retval false if a new record is inserted.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note `merger` may be called multiple times due to retries, so it must not
    * have side effects.
    */
@@ -350,16 +391,17 @@ class BTree
       Merger<Payload, Payload> merger = nullptr)  //
       -> bool
   {
-    assert(pay_len <= kMaxPaySize);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
-      if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
         }
@@ -387,6 +429,7 @@ class BTree
    * @param[out] old A buffer for storing an existing payload (ignored if nullptr).
    * @retval true if a new record is inserted.
    * @retval false if the key exists.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    */
   auto
   Insert(  //
@@ -397,19 +440,20 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    assert(pay_len <= kMaxPaySize);
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (found && !deleted) {
         node->CopyOldPayload(pos, old);
         if (grd.VerifyVersion(kNoMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (found && !deleted) {
@@ -437,6 +481,7 @@ class BTree
    * @param[in] merger A function for merging payloads.
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key or payload length is invalid.
    * @note A delta (i.e., `T` is not `Payload`) requires `merger`. `merger` may
    * be called multiple times due to retries, so it must not have side effects.
    */
@@ -454,19 +499,19 @@ class BTree
     static_assert(                                               //
         std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
         "The update API requires the pre-defined Payload or Delta types.");
-    assert(pay_len <= component::MaxPaySize<T>());
-
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    VerifyKeyLength(key_len);
+    VerifyPayloadLength<T>(pay_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (!found || deleted) return false;
@@ -488,31 +533,33 @@ class BTree
    * @param[out] old A buffer for storing a deleted payload (ignored if nullptr).
    * @retval true if the key exists (i.e., succeeded).
    * @retval false otherwise.
+   * @throws std::invalid_argument if the key length is invalid.
    */
   auto
   Delete(  //
       const Key& key,
-      [[maybe_unused]] const size_t key_len,
+      const size_t key_len,
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    [[maybe_unused]] const auto& gc_grd = gc_->CreateEpochGuard();
+    VerifyKeyLength(key_len);
+    const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = SearchNode(stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
-      } else if (auto&& six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
+      } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
           if (!found || deleted) return false;
         }
         node->CopyOldPayload(pos, old);
-        node->Delete(pos, six_grd);
+        node->Delete(pos, min_node_size_, six_grd);
         if (six_grd) {
           TryMerge(stack, node, std::move(six_grd));
         }
@@ -529,77 +576,60 @@ class BTree
   /**
    * @brief Bulkload specified key/payload pairs.
    *
+   * This function loads the given entries into this index. Keys in the entries
+   * must be unique and sorted in ascending order.
+   *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
    * @param thread_num The number of threads used for bulkload.
-   * @note This function must be called for an empty tree without any concurrent
-   * operations. For variable-length payloads, each entry must be a tuple of a
-   * key, a payload, the length of the key, and the length of the payload.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @throws std::invalid_argument if the fill factors are invalid, or the
+   * entries have invalid key/payload lengths or are not sorted without
+   * duplicates.
+   * @throws std::logic_error if this index is not empty.
+   * @note This function must not be called concurrently with other APIs. For
+   * variable-length payloads, each entry must be a tuple of a key, a payload,
+   * the length of the key, and the length of the payload. If an exception is
+   * thrown, this index remains empty and the nodes constructed so far are
+   * released.
+   * @note The capacity of nodes excludes the space for a header and a highest
+   * key, and each node has at least two records regardless of the fill
+   * factors.
    */
   template <class Entry>
   void
   Bulkload(  //
       const std::vector<Entry>& entries,
-      const size_t thread_num = 1)
+      const size_t thread_num = 1,
+      const double leaf_fill = kDefaultLeafFillFactor,
+      const double inner_fill = kDefaultInnerFillFactor)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their lengths.");
-    assert(root_.load(kRelaxed)->Level() == 0 && root_.load(kRelaxed)->RecNum() == 0);
+    VerifyFillFactor(leaf_fill);
+    VerifyFillFactor(inner_fill);
     if (entries.empty()) return;
+    VerifyEmptiness();
 
-    std::vector<NodeEntry> nodes{};
-    auto&& iter = entries.cbegin();
+    // construct nodes owned by `owner` until they are linked to this tree
     const auto rec_num = entries.size();
-    uint32_t level = 1;
-    if (thread_num <= 1 || rec_num < thread_num) {
-      std::tie(level, nodes) = BulkloadWithSingleThread<Entry>(iter, rec_num);
-    } else {
-      // construct partial trees
-      std::vector<BulkFuture> futures{};
-      futures.reserve(thread_num);
-      for (size_t i = 0; i < thread_num; ++i) {
-        BulkPromise p{};
-        futures.emplace_back(p.get_future());
-        const size_t n = (rec_num + i) / thread_num;
-        std::thread t{[this](BulkPromise p, BulkIter<Entry> iter, size_t n) {
-                        p.set_value(BulkloadWithSingleThread<Entry>(iter, n));
-                      },
-                      std::move(p), iter, n};
-        t.detach();
-        iter += n;
-      }
-
-      // wait for the worker threads to construct partial trees
-      std::vector<BulkResult> trees{};
-      trees.reserve(thread_num);
-      for (auto&& future : futures) {
-        trees.emplace_back(future.get());
-        const auto partial_height = trees.back().first;
-        level = (partial_height > level) ? partial_height : level;
-      }
-
-      // align the height of partial trees and link their rightmost/leftmost nodes
-      nodes.reserve(2UL * (page_size_ / kRecLen) * thread_num);
-      NodeHeader* prev_node = nullptr;
-      for (auto&& [p_level, p_nodes] : trees) {
-        while (p_level < level) {
-          p_nodes = ConstructSingleLevel<NodeEntry>(p_nodes.cbegin(), p_nodes.size(), p_level++);
-        }
-        nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
-        NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
-        prev_node = std::get<1>(p_nodes.back());
-      }
-    }
+    auto [level, nodes, owner] =
+        (thread_num <= 1 || rec_num < thread_num)
+            ? BulkloadWithSingleThread<Entry>(entries.cbegin(), rec_num, leaf_fill, inner_fill)
+            : BulkloadWithMultiThreads<Entry>(entries, thread_num, leaf_fill, inner_fill);
 
     // create upper layers until a root node is created
     while (nodes.size() > 1) {
-      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), nodes.size(), level++);
+      nodes = ConstructSingleLevel<NodeEntry>(  //
+          nodes.cbegin(), nodes.size(), level++, inner_fill, owner);
     }
+    owner.nodes.clear();  // the constructed nodes are linked to this tree below
     auto* const new_root = std::get<1>(nodes.front());
     NodeHeader::RemoveLeftmostKeys(new_root);
 
-    // set a new root
+    // set a new root and release the old one
     auto* const old_root = root_.exchange(new_root, kRelease);
     gc_->AddGarbage(old_root, page_size_);
   }
@@ -615,7 +645,7 @@ class BTree
   {
     size_t total_used{};
     size_t total_alloc{};
-    const auto& usage = MemoryUsageDetailed();
+    const auto usage = MemoryUsageDetailed();
     for (const auto& [used, allocated] : usage) {
       total_used += used;
       total_alloc += allocated;
@@ -712,6 +742,11 @@ class BTree
         Iterator&& rhs) noexcept  //
         -> Iterator&
     {
+      if (this == &rhs) return *this;
+
+      if (index_ && node_) {  // release the current node before taking over
+        index_->FreePage(node_);
+      }
       node_ = std::exchange(rhs.node_, nullptr);
       pos_ = rhs.pos_;
       end_pos_ = rhs.end_pos_;
@@ -727,7 +762,7 @@ class BTree
       return *this;
     }
 
-    // forbit copying
+    // forbid copying
     Iterator(const Iterator&) = delete;
     auto operator=(const Iterator&) -> Iterator& = delete;
 
@@ -762,9 +797,9 @@ class BTree
      * @retval 2nd: A payload indicated by the iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     operator*() const noexcept  //
-        -> std::pair<Key, Payload>
+        -> std::pair<ReadOnly<Key>, ReadOnly<Payload>>
     {
       return {GetKey(), GetPayload()};
     }
@@ -792,15 +827,15 @@ class BTree
      * @return A key indicated by the iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     GetKey() const noexcept  //
-        -> Key
+        -> ReadOnly<Key>
     {
-      auto* const addr = std::bit_cast<void*>(&key_[0]);
+      const auto* const addr = std::bit_cast<const void*>(&key_[0]);
       if constexpr (IsVarLenData<Key>()) {
-        return std::bit_cast<Key>(addr);
+        return std::bit_cast<ReadOnly<Key>>(addr);
       } else {
-        return *std::bit_cast<Key*>(addr);
+        return *std::bit_cast<const Key*>(addr);
       }
     }
 
@@ -811,15 +846,15 @@ class BTree
      * this iterator.
      */
     [[nodiscard]]
-    constexpr auto
+    auto
     GetPayload() const noexcept  //
-        -> Payload
+        -> ReadOnly<Payload>
     {
-      auto* const addr = std::bit_cast<void*>(&payload_[0]);
+      const auto* const addr = std::bit_cast<const void*>(&payload_[0]);
       if constexpr (IsVarLenData<Payload>()) {
-        return std::bit_cast<Payload>(addr);
+        return std::bit_cast<ReadOnly<Payload>>(addr);
       } else {
-        return *std::bit_cast<Payload*>(addr);
+        return *std::bit_cast<const Payload*>(addr);
       }
     }
 
@@ -863,38 +898,51 @@ class BTree
     /**
      * @brief Fetch the record of the current position from a node.
      *
+     * @note This function only reads records in the current node, and moves
+     * to a sibling node via `MoveToSiblingNode` (a slow path) if needed.
      */
     void
     FetchRecord()
     {
-      while (true) {
+      do {
         if constexpr (kForward) {
-          if (pos_ < end_pos_) {
+          for (; pos_ < end_pos_; ++pos_) {
             if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-            ++pos_;
-            continue;
           }
         } else {
-          if (pos_ >= end_pos_) {
+          for (; pos_ >= end_pos_; --pos_) {
             if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-            --pos_;
-            continue;
           }
         }
+      } while (MoveToSiblingNode());
+    }
 
-        if (is_end_) {
-          index_->FreePage(node_);
-          node_ = nullptr;
-          return;
-        }
-
-        if constexpr (kForward) {
-          pos_ = index_->SiblingScan(node_);
-        } else {
-          pos_ = index_->SiblingScanReverse(node_, stack_);
-        }
-        node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
+    /**
+     * @brief Move to the next (or previous) node for scanning.
+     *
+     * @retval true if this iterator moves to a sibling node.
+     * @retval false if this iterator reaches the end of the scan range.
+     * @note This function is not inlined so that `FetchRecord` keeps only the
+     * hot path for reading records in the current node.
+     */
+    [[gnu::noinline]]
+    auto
+    MoveToSiblingNode()  //
+        -> bool
+    {
+      if (is_end_) {
+        index_->FreePage(node_);
+        node_ = nullptr;
+        return false;
       }
+
+      if constexpr (kForward) {
+        pos_ = index_->SiblingScan(node_);
+      } else {
+        pos_ = index_->SiblingScanReverse(node_, stack_);
+      }
+      node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
+      return true;
     }
 
     /*########################################################################*
@@ -939,6 +987,163 @@ class BTree
     std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack_{};
   };
 
+  class Builder
+  {
+   public:
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    Builder() = default;
+
+    Builder(const Builder&) = default;
+    Builder(Builder&&) noexcept = default;
+
+    auto operator=(const Builder&) -> Builder& = default;
+    auto operator=(Builder&&) noexcept -> Builder& = default;
+
+    /*########################################################################*
+     * Public destructors
+     *########################################################################*/
+
+    ~Builder() = default;
+
+    /*########################################################################*
+     * Public utilities
+     *########################################################################*/
+
+    /**
+     * @brief Construct a B+tree with the set parameters.
+     *
+     * @return A constructed B+tree.
+     * @throws std::invalid_argument if the set parameters are invalid.
+     * @note If a garbage collector is set, the B+tree uses it instead of
+     * creating a new one with the set parameters.
+     */
+    [[nodiscard]]
+    auto
+    Build() const  //
+        -> std::unique_ptr<BTree>
+    {
+      if (gc_) {
+        return std::make_unique<BTree>(gc_, page_size_, min_node_size_, max_merged_size_);
+      }
+      return std::make_unique<BTree>(  //
+          page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_);
+    }
+
+    /*########################################################################*
+     * Public setters
+     *########################################################################*/
+
+    /**
+     * @param page_size The page size for each node.
+     * @return Oneself.
+     */
+    auto
+    SetPageSize(                          //
+        const size_t page_size) noexcept  //
+        -> Builder&
+    {
+      page_size_ = page_size;
+      return *this;
+    }
+
+    /**
+     * @param gc_interval_ms The interval of garbage collection [ms].
+     * @return Oneself.
+     * @note This value is ignored if a garbage collector is set.
+     */
+    auto
+    SetGCInterval(                             //
+        const size_t gc_interval_ms) noexcept  //
+        -> Builder&
+    {
+      gc_interval_ = gc_interval_ms;
+      return *this;
+    }
+
+    /**
+     * @param gc_thread_num The number of threads for garbage collection.
+     * @return Oneself.
+     * @note This value is ignored if a garbage collector is set.
+     */
+    auto
+    SetGCThreadNum(                           //
+        const size_t gc_thread_num) noexcept  //
+        -> Builder&
+    {
+      gc_thread_num_ = gc_thread_num;
+      return *this;
+    }
+
+    /**
+     * @param min_node_size The size threshold for invoking a merge-operation.
+     * @return Oneself.
+     */
+    auto
+    SetMinNodeSize(                           //
+        const size_t min_node_size) noexcept  //
+        -> Builder&
+    {
+      min_node_size_ = min_node_size;
+      return *this;
+    }
+
+    /**
+     * @param max_merged_size The maximum size of merged nodes.
+     * @return Oneself.
+     */
+    auto
+    SetMaxMergedSize(                           //
+        const size_t max_merged_size) noexcept  //
+        -> Builder&
+    {
+      max_merged_size_ = max_merged_size;
+      return *this;
+    }
+
+    /**
+     * @param gc A garbage collector shared with other indexes.
+     * @return Oneself.
+     * @note A set garbage collector takes priority over the parameters of
+     * garbage collection.
+     */
+    auto
+    SetGC(                                //
+        std::shared_ptr<GC> gc) noexcept  //
+        -> Builder&
+    {
+      gc_ = std::move(gc);
+      return *this;
+    }
+
+   private:
+    /*########################################################################*
+     * Internal member variables
+     *########################################################################*/
+
+    /// @brief The page size for each node.
+    size_t page_size_{kDefaultPageSize};
+
+    /// @brief The interval of garbage collection [ms].
+    size_t gc_interval_{kDefaultGCTime};
+
+    /// @brief The number of threads for garbage collection.
+    size_t gc_thread_num_{kDefaultGCThreadNum};
+
+    /// @brief The size threshold for invoking a merge-operation (the default
+    /// value is computed from the page size if not set).
+    std::optional<size_t> min_node_size_{};
+
+    /// @brief The maximum size of merged nodes (the default value is computed
+    /// from the page size if not set).
+    std::optional<size_t> max_merged_size_{};
+
+    /// @brief A garbage collector shared with other indexes (if set).
+    std::shared_ptr<GC> gc_{};
+  };
+
  private:
   /*##########################################################################*
    * Internal constants
@@ -951,7 +1156,72 @@ class BTree
   static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
 
   /// @brief The expected size of records.
-  static constexpr uint32_t kRecLen = (sizeof(Key) + kMaxPaySize + kWordSize);
+  static constexpr uint32_t kRecSize = (sizeof(Key) + kMaxPaySize + kWordSize);
+
+  /*##########################################################################*
+   * Internal classes
+   *##########################################################################*/
+
+  /**
+   * @brief A struct for owning nodes constructed by bulkloading.
+   *
+   * The owned nodes are released when an instance is destroyed (e.g., by an
+   * exception) unless they are cleared before destruction.
+   */
+  struct BulkNodes {
+    /*########################################################################*
+     * Public constructors and assignment operators
+     *########################################################################*/
+
+    /**
+     * @brief Construct a new object without any nodes.
+     *
+     * @param tree A B+tree that has constructed nodes.
+     */
+    explicit BulkNodes(  //
+        const BTree* tree) noexcept
+        : tree{tree}
+    {
+    }
+
+    BulkNodes(  //
+        BulkNodes&& obj) noexcept
+        : tree{obj.tree}
+        , nodes{std::exchange(obj.nodes, {})}
+    {
+    }
+
+    BulkNodes(const BulkNodes&) = delete;
+    auto operator=(const BulkNodes&) -> BulkNodes& = delete;
+    auto operator=(BulkNodes&&) -> BulkNodes& = delete;
+
+    /*########################################################################*
+     * Public destructors
+     *########################################################################*/
+
+    /**
+     * @brief Destroy the object and release the owned nodes.
+     *
+     * Since the owned nodes are not reachable from the root, they are released
+     * immediately without garbage collection.
+     */
+    ~BulkNodes()
+    {
+      for (auto* const node : nodes) {
+        tree->FreePage(node);
+      }
+    }
+
+    /*########################################################################*
+     * Public member variables
+     *########################################################################*/
+
+    /// @brief A B+tree that has constructed nodes.
+    const BTree* tree{};
+
+    /// @brief The owned nodes, which may include null pointers.
+    std::vector<NodeHeader*> nodes{};
+  };
 
   /*##########################################################################*
    * Internal utility functions
@@ -977,43 +1247,9 @@ class BTree
    */
   void
   FreePage(  //
-      void* const page) const
+      void* const page) const noexcept
   {
     ::operator delete(page, static_cast<std::align_val_t>(align_val_));
-  }
-
-  /**
-   * @brief Search a target node horizontally.
-   *
-   * @param[in,out] node A target node.
-   * @param[in,out] grd The guard instance of a target node.
-   * @param[in] key A search key.
-   * @param[in] reverse A flag for searching in reverse order.
-   * @retval true if a container node has been found.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  static auto
-  SearchHorizontally(  //
-      NodeHeader*& node,
-      OptGuard& grd,
-      const Key& key,
-      const bool reverse = false)  //
-      -> bool
-  {
-    uint32_t i = 0;
-    while (true) {
-      auto* const sib_node = node->GetSibNode();
-      const auto removed = node->Removed();
-      const auto included = node->Include(key, reverse);
-      if (!grd.VerifyVersion(kSMOMask)) continue;
-
-      if (!removed && included) return true;
-      if (!sib_node || i++ > 0) return false;  // the traversed path may be too old
-
-      node = sib_node;
-      grd = node->GetGuard();
-    }
   }
 
   /**
@@ -1047,7 +1283,7 @@ class BTree
       }
       while (true) {
         NodeHeader* child{};
-        auto&& grd = node->GetGuard();
+        auto grd = node->GetGuard();
         while (true) {
           if (!SearchHorizontally(node, grd, key)) goto out;
           if (node->Level() == level) return {node, std::move(grd)};
@@ -1058,6 +1294,40 @@ class BTree
         stack.emplace_back(std::exchange(node, child));
       }
     out:;  // the current node has been removed or too old, so retry
+    }
+  }
+
+  /**
+   * @brief Search a target node horizontally.
+   *
+   * @param[in,out] node A target node.
+   * @param[in,out] grd The guard instance of a target node.
+   * @param[in] key A search key.
+   * @param[in] reverse A flag for searching in reverse order.
+   * @retval true if a container node has been found.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  static auto
+  SearchHorizontally(  //
+      NodeHeader*& node,
+      OptGuard& grd,
+      const Key& key,
+      const bool reverse = false) noexcept  //
+      -> bool
+  {
+    uint32_t i = 0;
+    while (true) {
+      auto* const sib_node = node->GetSibNode();
+      const auto removed = node->Removed();
+      const auto included = node->Include(key, reverse);
+      if (!grd.VerifyVersion(kSMOMask)) continue;
+
+      if (!removed && included) return true;
+      if (!sib_node || i++ > 0) return false;  // the traversed path may be too old
+
+      node = sib_node;
+      grd = node->GetGuard();
     }
   }
 
@@ -1118,7 +1388,7 @@ class BTree
       if (node->Level() == 0) return {static_cast<LeafNode*>(node), node->GetGuard()};
 
       NodeHeader* child{};
-      auto&& grd = node->GetGuard();
+      auto grd = node->GetGuard();
       do {
         child = static_cast<InnerNode*>(node)->GetChild(0);
       } while (!grd.VerifyVersion(kInsDelMask));
@@ -1183,7 +1453,7 @@ class BTree
   {
     OptGuard grd{};
     NodeHeader* sib_node = node->GetSibNode();
-    const auto& key = node->GetHighKey().first;
+    const auto key = node->GetHighKey().first;
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
@@ -1228,7 +1498,7 @@ class BTree
       stack.pop_back();
     }
 
-    const auto& key = node->GetLowKey();
+    const auto key = node->GetLowKey();
     while (true) {
       SearchNodeBackward(stack, key);
       auto& [tmp_node, _, grd] = stack.back();
@@ -1302,14 +1572,14 @@ class BTree
       }
 
       // insert a new down link
-      auto&& [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = SearchNode(stack, key, level);
       if (!tmp_node) {  // the parent level has been removed
         std::this_thread::yield();
         continue;  // retry from the root creation with the empty stack
       }
       auto* const node = static_cast<InnerNode*>(tmp_node);
       auto [found, pos] = node->SearchRecord(key);
-      auto&& six_grd = grd.TryLockSIX(kSMOMask);
+      auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
         node->LinearSearch(key, pos, found);
@@ -1332,6 +1602,9 @@ class BTree
    * @param[in,out] stack A stack of traversed nodes.
    * @param[in] l_child A left child (to be merged) node.
    * @param[in] l_grd The SIX guard instance of a given child node.
+   * @note If a given node has no live records (leaf nodes) or only one child
+   * (inner nodes), this function ignores `max_merged_size_` and merges its
+   * sibling as long as the merged node fits in a page.
    */
   void
   TryMerge(  //
@@ -1340,7 +1613,10 @@ class BTree
       SIXGuard l_grd)
   {
     const auto level = l_child->Level() + 1;
-    auto&& r_grd = l_child->GetMergeableSib();
+    const auto is_empty = level == 1 ? static_cast<LeafNode*>(l_child)->IsAlmostEmpty()
+                                     : static_cast<InnerNode*>(l_child)->IsAlmostEmpty();
+    const size_t max_size = is_empty ? page_size_ : max_merged_size_;
+    auto r_grd = l_child->GetMergeableSib(max_size);
     if (!r_grd) {  // remove a root node if possible
       auto* const root = root_.load(kRelaxed);
       if (root == l_child && root->IsRemovable()) {
@@ -1352,9 +1628,9 @@ class BTree
       return;
     }
 
-    const auto& key = l_child->GetHighKey().first;
+    const auto key = l_child->GetHighKey().first;
     while (true) {
-      auto&& [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = SearchNode(stack, key, level);
       if (!tmp_node) break;  // the parent level has been removed
       auto* const node = static_cast<InnerNode*>(tmp_node);
       auto [found, pos] = node->SearchRecord(key);
@@ -1362,14 +1638,14 @@ class BTree
         if (!grd.VerifyVersion(kInsDelMask)) continue;
         break;  // a downlink has not been inserted yet or is leftmost in a node
       }
-      auto&& six_grd = grd.TryLockSIX(kSMOMask);
+      auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
         node->LinearSearch(key, pos, found);
         assert(found && pos > 0);
       }
 
-      auto* const r_child = node->DeleteChild(pos, six_grd);
+      auto* const r_child = node->DeleteChild(pos, min_node_size_, six_grd);
       l_child->Merge(l_grd, r_child, r_grd);
       if (six_grd) {
         TryMerge(stack, node, std::move(six_grd));
@@ -1389,27 +1665,131 @@ class BTree
   /**
    * @brief Bulkload specified key/payload pairs with a single thread.
    *
+   * Note that this function does not create a root node. The main process must
+   * create a root node by using the nodes constructed by this function.
+   *
    * @tparam Entry A container of a key/payload pair.
    * @param iter The begin position of target records.
    * @param n The number of entries.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @param has_prev A flag for indicating that the entry just before `iter`
+   * exists (i.e., it is loaded by another thread).
    * @retval 1st: The height of a constructed tree.
    * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid. In this case,
+   * the nodes constructed by this function are released.
    */
   template <class Entry>
   auto
   BulkloadWithSingleThread(  //
       BulkIter<Entry> iter,
-      size_t n)  //
+      size_t n,
+      const double leaf_fill,
+      const double inner_fill,
+      const bool has_prev = false)  //
       -> BulkResult
   {
+    BulkNodes owner{this};
     uint32_t level = 0;
-    auto&& nodes = ConstructSingleLevel<Entry>(iter, n, level++);
+    auto nodes = ConstructSingleLevel<Entry>(iter, n, level++, leaf_fill, owner, has_prev);
     while (true) {
       n = nodes.size();
-      if (n < 2UL * (page_size_ / kRecLen)) break;
-      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++);
+      if (n < 2UL * (page_size_ / kRecSize)) break;
+      nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++, inner_fill, owner);
     }
-    return {level, std::move(nodes)};
+    return {level, std::move(nodes), std::move(owner)};
+  }
+
+  /**
+   * @brief Bulkload specified key/payload pairs with multiple threads.
+   *
+   * This function divides the entries into `thread_num` partitions, constructs
+   * a partial tree for each partition in parallel, and merges them. Note that
+   * this function does not create a root node as `BulkloadWithSingleThread`.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param entries All entries for bulkload.
+   * @param thread_num The number of threads used for bulkload.
+   * @param leaf_fill The ratio of records to the capacity of leaf nodes.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @retval 1st: The height of a constructed tree.
+   * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid. In this case,
+   * all the constructed nodes are released after the worker threads finish.
+   */
+  template <class Entry>
+  auto
+  BulkloadWithMultiThreads(  //
+      const std::vector<Entry>& entries,
+      const size_t thread_num,
+      const double leaf_fill,
+      const double inner_fill)  //
+      -> BulkResult
+  {
+    // the destructors of futures wait for the running worker threads
+    std::vector<std::future<BulkResult>> futures{};
+    futures.reserve(thread_num);
+    auto iter = entries.cbegin();
+    const auto rec_num = entries.size();
+    for (size_t i = 0; i < thread_num; ++i) {
+      const size_t n = (rec_num + i) / thread_num;
+      futures.emplace_back(
+          std::async(std::launch::async, [this, iter, n, leaf_fill, inner_fill, has_prev = i > 0] {
+            return BulkloadWithSingleThread<Entry>(iter, n, leaf_fill, inner_fill, has_prev);
+          }));
+      iter += n;
+    }
+
+    std::vector<BulkResult> trees{};
+    trees.reserve(thread_num);
+    for (auto& future : futures) {
+      trees.emplace_back(future.get());
+    }
+    return MergePartialTrees(std::move(trees), inner_fill);
+  }
+
+  /**
+   * @brief Merge partial trees constructed by multiple threads.
+   *
+   * This function aligns the height of the partial trees and links their
+   * rightmost/leftmost nodes.
+   *
+   * @param trees The partial trees in key order.
+   * @param inner_fill The ratio of records to the capacity of inner nodes.
+   * @retval 1st: The height of a merged tree.
+   * @retval 2nd: Constructed nodes in the top level.
+   * @retval 3rd: The owner of all the constructed nodes.
+   */
+  auto
+  MergePartialTrees(  //
+      std::vector<BulkResult> trees,
+      const double inner_fill)  //
+      -> BulkResult
+  {
+    BulkNodes owner{this};
+    uint32_t level = 0;
+    for (auto& [p_level, p_nodes, p_owner] : trees) {
+      owner.nodes.insert(owner.nodes.end(), p_owner.nodes.begin(), p_owner.nodes.end());
+      p_owner.nodes.clear();  // the nodes remain in `p_owner` if insertion fails
+      level = std::max(level, p_level);
+    }
+
+    std::vector<NodeEntry> nodes{};
+    nodes.reserve(2UL * (page_size_ / kRecSize) * trees.size());
+    NodeHeader* prev_node = nullptr;
+    for (auto& [p_level, p_nodes, p_owner] : trees) {
+      for (auto cur = p_level; cur < level; ++cur) {
+        p_nodes = ConstructSingleLevel<NodeEntry>(  //
+            p_nodes.cbegin(), p_nodes.size(), cur, inner_fill, owner);
+      }
+      nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
+      NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
+      prev_node = std::get<1>(p_nodes.back());
+    }
+    return {level, std::move(nodes), std::move(owner)};
   }
 
   /**
@@ -1419,61 +1799,263 @@ class BTree
    * @param iter The begin position of target records.
    * @param n The number of entries.
    * @param level A target level to be constructed.
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @param owner The owner of constructed nodes.
+   * @param has_prev A flag for indicating that the entry just before `iter`
+   * exists (only used for leaf nodes).
    * @return Constructed nodes.
+   * @throws std::invalid_argument if the entries are invalid.
+   * @note Since a slot for each node is reserved in `owner` before allocating
+   * the node, `owner` covers all the nodes even if an exception is thrown.
    */
   template <class Entry>
   auto
   ConstructSingleLevel(  //
       BulkIter<Entry> iter,
       const size_t n,
-      const uint32_t level)  //
+      const uint32_t level,
+      const double fill_factor,
+      BulkNodes& owner,
+      const bool has_prev = false)  //
       -> std::vector<NodeEntry>
   {
     std::vector<NodeEntry> nodes{};
-    nodes.reserve((n / (page_size_ / kRecLen)) + 1);
-    const auto& iter_end = std::next(iter, n);
+    nodes.reserve((n / (page_size_ / kRecSize)) + 1);
+    const auto iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
-      const auto& [key, key_len] = ParseKey(*iter);
-      auto* const node = new (AllocPage()) NodeHeader{page_size_, align_val_, level};
+      auto*& slot = owner.nodes.emplace_back();
+      slot = new (AllocPage()) NodeHeader{page_size_, align_val_, level};
+      auto* const node = slot;
+
+      // the first entry is verified in bulkloading before linking nodes
+      const auto first = iter;
+      if constexpr (std::is_same_v<Entry, NodeEntry>) {
+        static_cast<InnerNode*>(node)->Bulkload(iter, iter_end, fill_factor);
+      } else {
+        static_cast<LeafNode*>(node)->Bulkload(iter, iter_end, fill_factor, has_prev || prev_node);
+      }
+      const auto [key, key_len] = ParseKey(*first);
       nodes.emplace_back(key, node, key_len);
       if (prev_node) {
         prev_node->LinkSiblingNode(node, key, key_len);
-      }
-
-      if (level == 0) {
-        static_cast<LeafNode*>(node)->Bulkload(iter, iter_end);
-      } else {
-        static_cast<InnerNode*>(node)->Bulkload(iter, iter_end);
       }
       prev_node = node;
     }
     return nodes;
   }
 
+  /*##########################################################################*
+   * Internal verifiers
+   *##########################################################################*/
+
   /**
    * @brief Verify that each node can store records of the maximum size.
    *
-   * @throw std::runtime_error if the page size is not a power of two in [512,
-   * 65536] or too small for the maximum record size.
+   * @param page_size The page size for each node.
+   * @return The verified page size.
+   * @throws std::invalid_argument if the page size is not a power of two in
+   * [512, 65536] or too small for the maximum record size.
    * @note The maximum record size must be at most a third of the usable space
    * in a node, which guarantees that a split leaves at least one record in
    * each node.
+   * @note This function is called in the member initializer lists so that the
+   * page size is verified before allocating a root node.
    */
-  void
-  VerifyPageSize() const
+  [[nodiscard]]
+  static auto
+  VerifyPageSize(              //
+      const size_t page_size)  //
+      -> uint32_t
   {
+    if (page_size < k512 || k64Ki < page_size || std::popcount(page_size) > 1) [[unlikely]] {
+      throw std::invalid_argument{"The page size must be 512, 1024, 2048, ..., or 65536."};
+    }
+
     constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
     constexpr uint32_t kMaxRecSize =  // a child pointer is the payload of inner nodes
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
+    const auto size = static_cast<uint32_t>(page_size);
     const uint32_t max_split_size = component::kHeaderSize  // NOLINTBEGIN
-                                    + (page_size_ - component::kHeaderSize) * 0.75
-                                    + kMaxRecSize * 0.5 + kMaxKeySize;  // NOLINTEND
-    if (max_split_size > page_size_ || kMaxRecSize > (page_size_ - component::kHeaderSize) / 3) {
-      throw std::runtime_error{"The page size is too small to store records."};
+                                    + (size - component::kHeaderSize) * 0.75 + kMaxRecSize * 0.5
+                                    + kMaxKeySize;  // NOLINTEND
+    if (max_split_size > size || kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
+      throw std::invalid_argument{"The page size is too small to store records."};
     }
-    if (page_size_ < k512 || k64Ki < page_size_ || std::popcount(page_size_) > 1) {
-      throw std::runtime_error{"The page size must be 512, 1024, 2048, ..., or 65536."};
+    return size;
+  }
+
+  /**
+   * @brief Verify a shared garbage collector.
+   *
+   * @param gc A garbage collector shared with other indexes.
+   * @return The verified garbage collector.
+   * @throws std::invalid_argument if the garbage collector is `nullptr`.
+   * @note This function is called in the member initializer list so that the
+   * garbage collector is verified before allocating a root node.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyGC(                    //
+      std::shared_ptr<GC> gc)  //
+      -> std::shared_ptr<GC>
+  {
+    if (!gc) [[unlikely]] {
+      throw std::invalid_argument{"The garbage collector must not be nullptr."};
+    }
+    return gc;
+  }
+
+  /**
+   * @brief Verify a given size threshold for invoking a merge-operation.
+   *
+   * @param min_node_size The size threshold for invoking a merge-operation
+   * (`std::nullopt` for the default value).
+   * @param page_size The verified page size for each node.
+   * @param max_merged_size The verified maximum size of merged nodes.
+   * @return The verified threshold, or `page_size / 8` (or `max_merged_size`
+   * if smaller) if not given.
+   * @throws std::invalid_argument if the threshold exceeds the maximum size of
+   * merged nodes.
+   * @note A node whose usage is between the maximum size of merged nodes and
+   * the threshold would try merging on every deletion but always fail, so the
+   * threshold must not exceed the maximum size.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyMinNodeSize(  //
+      const std::optional<size_t> min_node_size,
+      const size_t page_size,
+      const size_t max_merged_size)  //
+      -> size_t
+  {
+    if (!min_node_size) {
+      const auto def_size =
+          static_cast<size_t>(static_cast<double>(page_size) * kDefaultMinNodeSizeRatio);
+      return std::min(def_size, max_merged_size);
+    }
+    if (*min_node_size > max_merged_size) [[unlikely]] {
+      throw std::invalid_argument{
+          "The size threshold for merging must not exceed the maximum size of merged nodes."};
+    }
+    return *min_node_size;
+  }
+
+  /**
+   * @brief Verify a given maximum size of merged nodes.
+   *
+   * @param max_merged_size The maximum size of merged nodes (`std::nullopt`
+   * for the default value).
+   * @param page_size The verified page size for each node.
+   * @return The verified maximum size, or `page_size / 2` if not given.
+   * @throws std::invalid_argument if the maximum size exceeds the page size.
+   */
+  [[nodiscard]]
+  static auto
+  VerifyMaxMergedSize(  //
+      const std::optional<size_t> max_merged_size,
+      const size_t page_size)  //
+      -> size_t
+  {
+    const auto max_size = max_merged_size.value_or(  //
+        static_cast<size_t>(static_cast<double>(page_size) * kDefaultMaxMergedSizeRatio));
+    if (max_size > page_size) [[unlikely]] {
+      throw std::invalid_argument{"The maximum size of merged nodes exceeds the page size."};
+    }
+    return max_size;
+  }
+
+  /**
+   * @brief Check whether this index is empty for bulkloading.
+   *
+   * @throws std::logic_error if this index is not empty.
+   * @note Since bulkloading replaces the root node, it would lose existing
+   * records and nodes in a non-empty index. This function regards a root leaf
+   * with only deleted records as non-empty.
+   */
+  void
+  VerifyEmptiness() const
+  {
+    const auto* root = root_.load(kAcquire);
+    if (root->Level() > 0 || root->RecNum() > 0) [[unlikely]] {
+      throw std::logic_error{"Bulkloading requires an empty index."};
+    }
+  }
+
+  /**
+   * @brief Check whether a given fill factor is valid for bulkloading.
+   *
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @throws std::invalid_argument if the fill factor is not in (0, 1] or the
+   * filled usage is less than the threshold for invoking a merge-operation.
+   * @note The capacity excludes the space for a header and a highest key, but
+   * the filled usage includes a header for comparing it with the threshold.
+   */
+  void
+  VerifyFillFactor(  //
+      const double fill_factor) const
+  {
+    if (std::isnan(fill_factor) || fill_factor <= 0.0 || fill_factor > 1.0) [[unlikely]] {
+      throw std::invalid_argument{"The fill factor must be in (0, 1]."};
+    }
+    const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
+    const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
+    if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
+      throw std::invalid_argument{"The fill factor is too small to avoid merging."};
+    }
+  }
+
+  /**
+   * @brief Check whether a given key length is valid.
+   *
+   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
+   * fixed-length keys must have just `sizeof(Key)` bytes.
+   *
+   * @param key_len The length of a target key.
+   * @throws std::invalid_argument if the key length is invalid.
+   */
+  static void
+  VerifyKeyLength(  //
+      const size_t key_len)
+  {
+    component::VerifyKeyLength<Key>(key_len);
+  }
+
+  /**
+   * @brief Check whether a given payload length is valid.
+   *
+   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
+   * fixed-length payloads must have just `sizeof(T)` bytes.
+   *
+   * @tparam T A payload class (`Payload` or `Delta`).
+   * @param pay_len The length of a target payload.
+   * @throws std::invalid_argument if the payload length is invalid.
+   */
+  template <class T = Payload>
+  static void
+  VerifyPayloadLength(  //
+      const size_t pay_len)
+  {
+    component::VerifyPayloadLength<T>(pay_len);
+  }
+
+  /**
+   * @brief Check whether given scan keys have valid lengths.
+   *
+   * @param begin_key A begin key of a range scan (if exist).
+   * @param end_key An end key of a range scan (if exist).
+   * @throws std::invalid_argument if the length of a given key is invalid.
+   */
+  static void
+  VerifyScanKeys(  //
+      const ScanKey& begin_key,
+      const ScanKey& end_key)
+  {
+    if (begin_key) {
+      VerifyKeyLength(std::get<1>(*begin_key));
+    }
+    if (end_key) {
+      VerifyKeyLength(std::get<1>(*end_key));
     }
   }
 
@@ -1499,6 +2081,13 @@ class BTree
   /// @brief The alignment size for each node.
   const uint32_t align_val_{static_cast<uint32_t>(GetAlignValOnVirtualPages(page_size_))};
 
+  /// @brief The maximum size of merged nodes.
+  /// @note This must be initialized before `min_node_size_` for verification.
+  const size_t max_merged_size_{};
+
+  /// @brief The size threshold for invoking a merge-operation.
+  const size_t min_node_size_{};
+
   /// @brief A garbage collector.
   std::shared_ptr<GC> gc_{};
 
@@ -1506,6 +2095,40 @@ class BTree
   std::atomic<NodeHeader*> root_{new (AllocPage()) NodeHeader{page_size_, align_val_, 0}};
 };
 
+/**
+ * @brief B+trees for fixed-length payloads with APIs returning `std::optional`.
+ *
+ * @tparam Key A class of stored keys.
+ * @tparam Payload A class of stored payloads.
+ * @tparam Comp A comparator class for keys.
+ * @tparam GC A garbage collector for reusing node pages.
+ * @tparam Lock A class for locking each node.
+ * @tparam Delta A class for representing delta updates.
+ * @note This class is defined by inheritance instead of an alias template so
+ * that it can receive pack expansions as its template arguments.
+ */
+template <class Key,
+          class Payload,
+          class Comp = std::less<Key>,
+          class GC = ::dbgroup::memory::EpochBasedGC<>,
+          ::dbgroup::lock::OptimisticallyLockable Lock = ::dbgroup::lock::OMCSLock,
+          class Delta = Payload>
+class BTreeFixLen : public FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>
+{
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Wrapper = FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>;
+
+ public:
+  /*##########################################################################*
+   * Public constructors and assignment operators
+   *##########################################################################*/
+
+  using Wrapper::Wrapper;
+};
+
 }  // namespace dbgroup::index::b_tree
 
-#endif  // B_TREE_DBGROUP_B_TREE_B_TREE_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_B_TREE_HPP_

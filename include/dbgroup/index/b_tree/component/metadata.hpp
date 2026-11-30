@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_METADATA_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_METADATA_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_METADATA_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_METADATA_HPP_
 
 // C++ standard libraries
 #include <cstddef>
@@ -25,7 +25,7 @@
 #include <dbgroup/constants.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -149,4 +149,4 @@ static_assert(sizeof(Metadata) == kMetaSize);
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_METADATA_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_METADATA_HPP_

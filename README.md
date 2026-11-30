@@ -1,6 +1,6 @@
 # B<sup>+</sup>-trees
 
-[![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml) [![Ubuntu 22.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml)
+[![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml) [![Ubuntu 22.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml)
 
 This repository contains open source implementations of B<sup>+</sup>-trees for research use. The purpose of this implementation is to reproduce B<sup>+</sup>-trees and measure its performance.
 
@@ -10,6 +10,7 @@ This repository contains open source implementations of B<sup>+</sup>-trees for 
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
 - [Usage](#usage)
     - [Linking by CMake](#linking-by-cmake)
+    - [Construction](#construction)
     - [Read/Write APIs](#readwrite-apis)
 - [Acknowledgments](#acknowledgments)
 
@@ -27,21 +28,16 @@ sudo apt update && sudo apt install -y \
 
 #### Tuning Parameters
 
-- `B_TREE_DEFAULT_PAGE_SIZE`: A default page size in bytes (default `1024`).
-- `B_TREE_DEFAULT_GC_INTERVAL`: A default interval for GC in milliseconds (default `100`).
-- `B_TREE_DEFAULT_GC_THREADS`: The default number of GC threads (default `1`).
-- `B_TREE_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `32`).
-- `B_TREE_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `32`).
+- `B_TREE_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `256`).
+- `B_TREE_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `256`).
 
 #### Build Options for Unit Testing
 
 Please refer to [index-fixtures](https://github.com/dbgroup-nagoya-u/index-fixtures?tab=readme-ov-file#build-options) for more build options.
 
 - `B_TREE_BUILD_TESTS`: Build unit tests for this library if `ON` (default `OFF`).
-- `B_TREE_TEST_SANITIZER`: Build unit tests and their dependencies with sanitizers (default `none`).
-    - `thread`: Use ThreadSanitizer. The unit tests load `test/tsan.supp` automatically to suppress races caused by optimistic reads of node fields. Use Clang 18 or later; GCC's ThreadSanitizer may abort under address space layout randomization unless tests run via `setarch $(uname -m) -R`.
-    - `address`: Use AddressSanitizer and UndefinedBehaviorSanitizer.
-    - Sanitizers cannot be used with `DBGROUP_TEST_OVERRIDE_MIMALLOC`.
+
+ThreadSanitizer (`DBGROUP_TEST_SANITIZER=thread`) loads `test/tsan.supp` automatically to suppress races caused by optimistic reads of node fields.
 
 ### Build and Run Unit Tests
 
@@ -77,6 +73,31 @@ target_link_libraries(
     dbgroup::b_tree
 )
 ```
+
+### Construction
+
+Use `BTree::Builder` to construct a B<sup>+</sup>-tree with non-default parameters. Parameters that are not set use their default values.
+
+```cpp
+using BTree_t = ::dbgroup::index::b_tree::BTree<uint64_t, uint64_t>;
+
+auto tree = BTree_t::Builder{}
+                .SetPageSize(8192)
+                .SetGCInterval(10)
+                .SetGCThreadNum(1)
+                .SetMinNodeSize(1024)
+                .SetMaxMergedSize(4096)
+                .Build();  // std::unique_ptr<BTree_t>
+```
+
+- `SetPageSize`: The page size for each node (default: `4096`). This must be a power of two in [512, 65536] and large enough to store records of the maximum size.
+- `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
+- `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
+- `SetMinNodeSize`: Invoking a merge-operation if the size of a node becomes lower than this threshold (default: `page_size / 8` or the maximum size of merged nodes if smaller). This threshold must not exceed the maximum size of merged nodes.
+- `SetMaxMergedSize`: Merging a node with its right sibling only if their total size does not exceed this threshold (default: `page_size / 2`). This threshold must not exceed the page size.
+- `SetGC`: A garbage collector shared with other indexes. If it is set, the B<sup>+</sup>-tree shares it, and so the parameters of garbage collection are ignored.
+
+If any parameter is invalid, `Build` throws `std::invalid_argument`.
 
 ### Read/Write APIs
 

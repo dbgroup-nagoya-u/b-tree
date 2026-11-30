@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
 #include <bit>
@@ -37,9 +37,9 @@
 #include <dbgroup/memory/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/metadata.hpp"
-#include "dbgroup/b_tree/utility.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 // we intentionally use a zero-length array for record metadata
 #pragma GCC diagnostic ignored "-Warray-bounds"
@@ -146,7 +146,7 @@ class NodeHeader
     CopyRecords(l_node, pos, l_node->rec_num_);
 
     // copy the split-left records to the left node
-    auto&& x_grd = l_grd.UpgradeToX();
+    auto x_grd = l_grd.UpgradeToX();
     l_node->CopyFrom(tmp);
     l_node->sib_node_ = this;
     VerIncrement<kSMOMask>(x_grd);
@@ -162,7 +162,7 @@ class NodeHeader
   auto operator=(NodeHeader&&) -> NodeHeader& = delete;
 
   /*##########################################################################*
-   * Public getters
+   * Public utilities
    *##########################################################################*/
 
   /**
@@ -277,14 +277,14 @@ class NodeHeader
    */
   [[nodiscard]]
   auto
-  GetGuard()  //
+  GetGuard() noexcept  //
       -> Lock::OptGuard
   {
     return lock_.GetVersion();
   }
 
   /*##########################################################################*
-   * Public SMO APIs
+   * Public SMO utilities
    *##########################################################################*/
 
   /**
@@ -300,19 +300,22 @@ class NodeHeader
   }
 
   /**
-   * @return The SIX guard of a right sibling node.
+   * @param max_merged_size The maximum size of merged nodes.
+   * @return The SIX guard of a right sibling node if it can be merged into
+   * this node.
    */
   auto
-  GetMergeableSib()  //
+  GetMergeableSib(                            //
+      const size_t max_merged_size) noexcept  //
       -> SIXGuard
   {
     SIXGuard six_grd{};
     if (sib_node_) {
-      auto&& grd = sib_node_->GetGuard();
+      auto grd = sib_node_->GetGuard();
       do {
-        const auto merged_usage = usage_ - hk_len_ + sib_node_->usage_;
-        assert(merged_usage < 2 * page_size_);
-        if (kHeaderSize + merged_usage >= page_size_ * 0.75) break;  // NOLINT
+        const size_t merged_size = static_cast<size_t>(Usage()) - hk_len_ + sib_node_->usage_;
+        assert(merged_size < 2 * page_size_);
+        if (merged_size > max_merged_size) break;
         six_grd = grd.TryLockSIX();
       } while (!six_grd);
     }
@@ -347,7 +350,7 @@ class NodeHeader
     pos = 0;
     tmp->CopyRecords(r_node, pos, r_node->rec_num_);
     {
-      auto&& x_grd = six_grd.UpgradeToX();
+      auto x_grd = six_grd.UpgradeToX();
       CopyFrom(tmp);
       sib_node_ = r_node->sib_node_;
       r_node->Remove(r_grd, this);
@@ -367,16 +370,16 @@ class NodeHeader
   void
   Remove(  //
       SIXGuard& six_grd,
-      NodeHeader* const next = nullptr)
+      NodeHeader* const next = nullptr) noexcept
   {
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     removed_ = true;
     sib_node_ = next;
     VerIncrement<kSMOMask>(x_grd);
   }
 
   /*##########################################################################*
-   * Public bulkload APIs
+   * Public bulkload utilities
    *##########################################################################*/
 
   /**
@@ -448,7 +451,7 @@ class NodeHeader
   }
 
   /*##########################################################################*
-   * Public utilities
+   * Debugging utilities
    *##########################################################################*/
 
   /**
@@ -517,6 +520,28 @@ class NodeHeader
    *##########################################################################*/
 
   /**
+   * @return A temporary node.
+   */
+  [[nodiscard]]
+  auto
+  AllocNode()  //
+      -> NodeHeader*
+  {
+    auto* const page = ::operator new(page_size_, static_cast<std::align_val_t>(align_val_));
+    return new (page) NodeHeader{page_size_, align_val_, level_};
+  }
+
+  /**
+   * @param page A page for a temporary node.
+   */
+  void
+  FreeNode(  //
+      void* const page) noexcept
+  {
+    ::operator delete(page, static_cast<std::align_val_t>(align_val_));
+  }
+
+  /**
    * @brief Get the position of a search key using binary search.
    *
    * @param key A search key.
@@ -545,7 +570,7 @@ class NodeHeader
         break;  // read corrupted data due to OCC
       }
 
-      const auto& index_key = GetKey(meta);
+      const auto index_key = GetKey(meta);
       if (kLess(key, index_key)) {
         end_pos = cur_pos - 1;
       } else if (kLess(index_key, key)) {
@@ -579,12 +604,12 @@ class NodeHeader
       -> bool
   {
     auto meta = meta_arr_[pos];
-    const auto& idx_key = GetKey(meta);
+    const auto idx_key = GetKey(meta);
     if (kLess(key, idx_key)) {
       found = false;
       while (pos > begin_pos) {
         meta = meta_arr_[--pos];
-        const auto& idx_key = GetKey(meta);
+        const auto idx_key = GetKey(meta);
         if (!kLess(key, idx_key)) {
           found = !kLess(idx_key, key);
           pos += static_cast<int32_t>(!found);
@@ -596,7 +621,7 @@ class NodeHeader
       const int32_t rec_num = rec_num_;
       while (++pos < rec_num) {
         meta = meta_arr_[pos];
-        const auto& idx_key = GetKey(meta);
+        const auto idx_key = GetKey(meta);
         if (!kLess(idx_key, key)) {
           found = !kLess(key, idx_key);
           break;
@@ -648,6 +673,10 @@ class NodeHeader
     }
     std::memcpy(out_pay, ShiftAddr(this, offset), pay_len);
   }
+
+  /*##########################################################################*
+   * Internal write utilities
+   *##########################################################################*/
 
   /**
    * @param total_len The length of a new record including its metadata.
@@ -710,7 +739,7 @@ class NodeHeader
     const auto mov_size = kMetaSize * (rec_num_ - pos);
     auto& meta = meta_arr_[pos];
 
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     offset_ -= rec_len;
     std::memcpy(ShiftAddr(this, offset_), GetSrcAddr(key), key_len);
     std::memcpy(ShiftAddr(this, offset_ + key_len), payload, pay_len);
@@ -719,71 +748,6 @@ class NodeHeader
     ++rec_num_;
     usage_ += rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-  }
-
-  /**
-   * @retval true if this node should be merged.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  constexpr auto
-  NeedMerge() const noexcept  //
-      -> bool
-  {
-    return Usage() < page_size_ / k8;
-  }
-
-  /**
-   * @brief Bulkload records into this node.
-   *
-   * @tparam BulkIter An iterator class of entries.
-   * @param[in,out] iter The begin position of target records.
-   * @param[in] iter_end The end position of target records.
-   * @param[in] max_usage The maximum usage of this node.
-   */
-  template <class BulkIter>
-  void
-  BulkloadImpl(  //
-      BulkIter& iter,
-      const BulkIter& iter_end,
-      const uint32_t max_usage) noexcept
-  {
-    offset_ = page_size_ - kMaxKeySize;
-    for (; iter < iter_end; ++iter) {
-      const auto& [key, payload, key_len, pay_len] = ParseEntry(*iter);
-      const uint32_t rec_len = key_len + pay_len;
-      const uint32_t total_len = rec_len + kMetaSize;
-      if (usage_ + total_len > max_usage) break;
-
-      offset_ -= rec_len;
-      std::memcpy(ShiftAddr(this, offset_), GetSrcAddr(key), key_len);
-      std::memcpy(ShiftAddr(this, offset_ + key_len), GetSrcAddr(payload), pay_len);
-      meta_arr_[rec_num_++] = Metadata{offset_, key_len, rec_len};
-      usage_ += total_len;
-    }
-    leftmost_ = false;
-  }
-
-  /**
-   * @return A temporary node.
-   */
-  [[nodiscard]]
-  auto
-  AllocNode()  //
-      -> NodeHeader*
-  {
-    auto* const page = ::operator new(page_size_, static_cast<std::align_val_t>(align_val_));
-    return new (page) NodeHeader{page_size_, align_val_, level_};
-  }
-
-  /**
-   * @param page A page for a temporary node.
-   */
-  void
-  FreeNode(  //
-      void* const page)
-  {
-    ::operator delete(page, static_cast<std::align_val_t>(align_val_));
   }
 
   /**
@@ -804,13 +768,65 @@ class NodeHeader
     tmp->CopyLowRecord(this, pos);
     tmp->CopyRecords(this, pos, rec_num_);
 
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     CopyFrom(tmp);
     VerIncrement<kInsDelMask>(x_grd);
     six_grd = x_grd.DowngradeToSIX();
 
     FreeNode(tmp);
   }
+
+  /*##########################################################################*
+   * Internal bulkload utilities
+   *##########################################################################*/
+
+  /**
+   * @brief Bulkload records into this node.
+   *
+   * @tparam BulkIter An iterator class of entries.
+   * @tparam Verifier A class of functions for verifying entries.
+   * @param[in,out] iter The begin position of target records.
+   * @param[in] iter_end The end position of target records.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
+   * @param[in] verify An optional function for verifying each entry before it
+   * is stored in this node.
+   * @note The capacity excludes the space for a header and a highest key. Each
+   * node has at least `kMinBulkRecNum` records regardless of the fill factor so
+   * that each upper level has fewer nodes than its lower level.
+   * @note If `verify` throws an exception, this node keeps the records stored
+   * so far, and `iter` indicates the invalid entry.
+   */
+  template <class BulkIter, class Verifier = std::nullptr_t>
+  void
+  BulkloadImpl(  //
+      BulkIter& iter,
+      const BulkIter& iter_end,
+      const double fill_factor,
+      const Verifier& verify = nullptr) noexcept(std::is_null_pointer_v<Verifier>)
+  {
+    const auto max_usage = static_cast<uint32_t>(GetBulkCapacity<Key>(page_size_) * fill_factor);
+    offset_ = page_size_ - kMaxKeySize;
+    for (; iter < iter_end; ++iter) {
+      if constexpr (!std::is_null_pointer_v<Verifier>) {
+        verify(iter);
+      }
+      const auto [key, payload, key_len, pay_len] = ParseEntry(*iter);
+      const uint32_t rec_len = key_len + pay_len;
+      const uint32_t total_len = rec_len + kMetaSize;
+      if (rec_num_ >= kMinBulkRecNum && usage_ + total_len > max_usage) break;
+
+      offset_ -= rec_len;
+      std::memcpy(ShiftAddr(this, offset_), GetSrcAddr(key), key_len);
+      std::memcpy(ShiftAddr(this, offset_ + key_len), GetSrcAddr(payload), pay_len);
+      meta_arr_[rec_num_++] = Metadata{offset_, key_len, rec_len};
+      usage_ += total_len;
+    }
+    leftmost_ = false;
+  }
+
+  /*##########################################################################*
+   * Internal SMO utilities
+   *##########################################################################*/
 
   /**
    * @brief Copy records and their relevant data from a temporary node.
@@ -950,4 +966,4 @@ class NodeHeader
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_NODE_HEADER_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_

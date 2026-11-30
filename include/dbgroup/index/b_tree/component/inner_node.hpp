@@ -14,11 +14,10 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_
 
 // C++ standard libraries
-#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -31,9 +30,9 @@
 #include <dbgroup/lock/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/metadata.hpp"
-#include "dbgroup/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/component/node_header.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -59,7 +58,6 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
   using Header = NodeHeader<Key, Comp, Lock>;
 
   // header members used in this class
-  using Header::kMaxKeySize;
   using Header::leftmost_;
   using Header::meta_arr_;
   using Header::offset_;
@@ -129,8 +127,20 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
   ~InnerNode() = default;
 
   /*##########################################################################*
-   * Public getters
+   * Public utilities
    *##########################################################################*/
+
+  /**
+   * @retval true if this node has only one child.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  constexpr auto
+  IsAlmostEmpty() const noexcept  //
+      -> bool
+  {
+    return rec_num_ <= 1;
+  }
 
   /**
    * @param pos The position of a target child.
@@ -213,7 +223,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
   }
 
   /*##########################################################################*
-   * Write APIs
+   * Public write utilities
    *##########################################################################*/
 
   /**
@@ -234,7 +244,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
       const Key& key,
       const size_t key_len,
       const Header* const child,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     const auto total_len = key_len + kPtrSize + kMetaSize;
     if (!this->HasSpace(total_len)) return;
@@ -248,13 +258,16 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @brief Delete a down link physically using a given position.
    *
    * @param[in] pos A position where a target record is.
+   * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
-   * this node should be merged and released otherwise.
+   * this node should be merged (i.e., its usage is less than `min_node_size`
+   * or it becomes almost empty) and released otherwise.
    * @return The deleted child node.
    */
   auto
   DeleteChild(  //
       const int32_t pos,
+      const size_t min_node_size,
       SIXGuard& six_grd) noexcept  //
       -> Header*
   {
@@ -263,19 +276,19 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
     auto* const child = GetChild(pos);
     auto& meta = meta_arr_[pos];
     const auto rec_len = meta.rec_len;
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     std::memmove(&meta, ShiftAddr(&meta, kMetaSize), kMetaSize * (rec_num_ - pos - 1UL));
     --rec_num_;
     usage_ -= rec_len + kMetaSize;
     VerIncrement<kInsDelMask>(x_grd);
-    if (this->NeedMerge()) {
+    if (this->Usage() < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
     return child;
   }
 
   /*##########################################################################*
-   * Public bulkload APIs
+   * Public bulkload utilities
    *##########################################################################*/
 
   /**
@@ -284,19 +297,19 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @tparam BulkIter An iterator class of entries.
    * @param[in,out] iter The begin position of target records.
    * @param[in] iter_end The end position of target records.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
    */
   template <class BulkIter>
   void
   Bulkload(  //
       BulkIter& iter,
-      const BulkIter& iter_end) noexcept
+      const BulkIter& iter_end,
+      const double fill_factor) noexcept
   {
-    const uint32_t page_size = page_size_;
-    const auto min_free = std::max(kMaxKeySize, static_cast<uint32_t>(page_size / k8));
-    this->BulkloadImpl(iter, iter_end, page_size - min_free);
+    this->BulkloadImpl(iter, iter_end, fill_factor);
   }
 };
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_INNER_NODE_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_INNER_NODE_HPP_

@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef B_TREE_DBGROUP_B_TREE_COMPONENT_LEAF_NODE_HPP_
-#define B_TREE_DBGROUP_B_TREE_COMPONENT_LEAF_NODE_HPP_
+#ifndef B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_LEAF_NODE_HPP_
+#define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_LEAF_NODE_HPP_
 
 // C++ standard libraries
 #include <bit>
@@ -23,7 +23,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
@@ -33,9 +35,9 @@
 #include <dbgroup/memory/utility.hpp>
 
 // local sources
-#include "dbgroup/b_tree/component/common.hpp"
-#include "dbgroup/b_tree/component/metadata.hpp"
-#include "dbgroup/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/component/common.hpp"
+#include "dbgroup/index/b_tree/component/metadata.hpp"
+#include "dbgroup/index/b_tree/component/node_header.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -60,6 +62,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
 
   // header members used in this class
   using Header::GetKey;
+  using Header::hk_len_;
   using Header::kLess;
   using Header::leftmost_;
   using Header::meta_arr_;
@@ -94,8 +97,26 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   ~LeafNode() = default;
 
   /*##########################################################################*
-   * Public getters
+   * Public utilities
    *##########################################################################*/
+
+  /**
+   * @retval true if this node has no live records.
+   * @retval false otherwise.
+   * @note The lowest record remains even if it has been logically deleted, and
+   * only it is counted in `usage_` among deleted records. Thus, this node is
+   * empty if the lowest record has been deleted and `usage_` consists of only
+   * the record and a highest key.
+   */
+  [[nodiscard]]
+  constexpr auto
+  IsAlmostEmpty() const noexcept  //
+      -> bool
+  {
+    if (rec_num_ == 0) return true;
+    const auto meta = meta_arr_[0];
+    return meta.deleted && usage_ == hk_len_ + meta.rec_len + kMetaSize;
+  }
 
   /**
    * @return The lowest key.
@@ -185,7 +206,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   }
 
   /*##########################################################################*
-   * Read APIs
+   * Public read utilities
    *##########################################################################*/
 
   /**
@@ -302,13 +323,13 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       if constexpr (kForward) {
         end_pos = pos + static_cast<int32_t>(found && !deleted && closed);
       } else {
-        end_pos = pos + static_cast<int32_t>(!found || deleted || !closed);
+        end_pos = pos + static_cast<int32_t>(found && !closed);
       }
     }
   }
 
   /*##########################################################################*
-   * Write APIs
+   * Public write utilities
    *##########################################################################*/
 
   /**
@@ -333,7 +354,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t key_len,
       const void* const payload,
       const size_t pay_len,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     if (found && ReuseRecord(pos, key, key_len, payload, pay_len, six_grd)) return;
 
@@ -380,7 +401,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t pay_len,
       Buf* const old,
       Merger<Payload, T> merger,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     constexpr uint32_t kMaxPaySize = MaxPaySize<Payload>();
 
@@ -414,7 +435,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       Replace(pos, key, key_len, src, len, six_grd);
     } else {
       assert(len == sizeof(Payload));
-      auto&& x_grd = six_grd.UpgradeToX();
+      auto x_grd = six_grd.UpgradeToX();
       std::memcpy(ShiftAddr(this, meta_arr_[pos].GetPayOff()), src, len);
     }
   }
@@ -423,47 +444,71 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    * @brief Delete a record logically using a given position.
    *
    * @param[in] pos A position where a target record is.
+   * @param[in] min_node_size The size threshold for invoking a merge-operation.
    * @param[in,out] six_grd The SIX-lock guard of this node, which is retained if
-   * this node should be merged and released otherwise.
+   * this node should be merged (i.e., its usage is less than `min_node_size`
+   * or it becomes almost empty) and released otherwise.
    */
   void
   Delete(  //
       const int32_t pos,
+      const size_t min_node_size,
       SIXGuard& six_grd) noexcept
   {
     auto& meta = meta_arr_[pos];
-    auto&& x_grd = six_grd.UpgradeToX();
+    auto x_grd = six_grd.UpgradeToX();
     meta.deleted = true;
     usage_ -= pos > 0 ? meta.rec_len + kMetaSize : 0;
     VerIncrement<kInsDelMask>(x_grd);
-    if (this->NeedMerge()) {
+    if (this->Usage() < min_node_size || IsAlmostEmpty()) {
       six_grd = x_grd.DowngradeToSIX();
     }
   }
 
   /*##########################################################################*
-   * Public bulkload APIs
+   * Public bulkload utilities
    *##########################################################################*/
 
   /**
    * @brief Bulkload records into this node.
    *
+   * This function verifies each entry before storing it, so invalid entries
+   * are detected without scanning all the entries in advance.
+   *
    * @tparam BulkIter An iterator class of entries.
    * @param[in,out] iter The begin position of target records.
    * @param[in] iter_end The end position of target records.
+   * @param[in] fill_factor The ratio of records to the capacity of this node.
+   * @param[in] has_prev A flag for indicating that the entry just before
+   * `iter` exists and must be compared with the first entry.
+   * @throws std::invalid_argument if the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
    */
   template <class BulkIter>
   void
   Bulkload(  //
       BulkIter& iter,
-      const BulkIter& iter_end) noexcept
+      const BulkIter& iter_end,
+      const double fill_factor,
+      const bool has_prev)
   {
-    this->BulkloadImpl(iter, iter_end, page_size_ * 3 / 4);
+    using Entry = std::iter_value_t<BulkIter>;
+    using Payload = std::tuple_element_t<1, Entry>;
+
+    const auto begin = iter;
+    this->BulkloadImpl(iter, iter_end, fill_factor, [&](const BulkIter& it) {
+      const auto [key, payload, key_len, pay_len] = ParseEntry(*it);
+      VerifyKeyLength<Key>(key_len);
+      VerifyPayloadLength<Payload>(pay_len);
+      if ((has_prev || it != begin) && !kLess(ParseKey(*std::prev(it)).first, key)) [[unlikely]] {
+        throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
+      }
+    });
   }
 
  private:
   /*##########################################################################*
-   * Internal utilities
+   * Internal write utilities
    *##########################################################################*/
 
   /**
@@ -486,7 +531,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       const size_t key_len,
       const void* const payload,
       const size_t pay_len,
-      SIXGuard& six_grd) noexcept
+      SIXGuard& six_grd)
   {
     if (ReuseRecord(pos, key, key_len, payload, pay_len, six_grd)) return;
     if (!this->HasSpace(key_len + pay_len + kMetaSize)) return;
@@ -559,4 +604,4 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
 
 }  // namespace dbgroup::index::b_tree::component
 
-#endif  // B_TREE_DBGROUP_B_TREE_COMPONENT_LEAF_NODE_HPP_
+#endif  // B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_LEAF_NODE_HPP_

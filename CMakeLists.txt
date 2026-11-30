@@ -8,7 +8,7 @@ endif()
 # project information
 project(
   b_tree
-  VERSION "0.3.0"
+  VERSION "0.4.0"
   DESCRIPTION "An open-source B+tree library."
   LANGUAGES "CXX"
 )
@@ -22,32 +22,14 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   #----------------------------------------------------------------------------#
 
   set(
-    B_TREE_DEFAULT_PAGE_SIZE
-    "1024" CACHE STRING
-    "A default page size in bytes."
-  )
-
-  set(
-    B_TREE_DEFAULT_GC_INTERVAL
-    "100" CACHE STRING
-    "A default interval for GC in milliseconds."
-  )
-
-  set(
-    B_TREE_DEFAULT_GC_THREADS
-    "1" CACHE STRING
-    "The default number of GC threads."
-  )
-
-  set(
     B_TREE_MAX_VARLEN_KEY_SIZE
-    "32" CACHE STRING
+    "256" CACHE STRING
     "The expected maximum size of a variable-length key."
   )
 
   set(
     B_TREE_MAX_VARLEN_PAYLOAD_SIZE
-    "32" CACHE STRING
+    "256" CACHE STRING
     "The expected maximum size of a variable-length payload."
   )
 
@@ -62,7 +44,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     cpp-utility
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/cpp-utility"
-    GIT_TAG "49f777d44e7908aa1ccb7d6e0e227063aa154cde" # v0.20.0
+    GIT_TAG "6988e6ffd8069dc3ab9c2fd1e917646aefe2e454" # v0.21.1
   )
   FetchContent_MakeAvailable(cpp-utility)
 
@@ -70,7 +52,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     memory-manager
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/memory-manager"
-    GIT_TAG "ef90a32f78ae1bb915ce59aa1a2d0eaab1a838de" # v0.7.0
+    GIT_TAG "a448a50ea17cb9d9324dcf641e1e2ac4ae123604" # v0.8.0
   )
   FetchContent_MakeAvailable(memory-manager)
 
@@ -84,9 +66,6 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     "cxx_std_20"
   )
   target_compile_definitions(${PROJECT_NAME} INTERFACE
-    B_TREE_DEFAULT_PAGE_SIZE=${B_TREE_DEFAULT_PAGE_SIZE}
-    B_TREE_DEFAULT_GC_INTERVAL=${B_TREE_DEFAULT_GC_INTERVAL}
-    B_TREE_DEFAULT_GC_THREADS=${B_TREE_DEFAULT_GC_THREADS}
     B_TREE_MAX_VARLEN_KEY_SIZE=${B_TREE_MAX_VARLEN_KEY_SIZE}
     B_TREE_MAX_VARLEN_PAYLOAD_SIZE=${B_TREE_MAX_VARLEN_PAYLOAD_SIZE}
   )
