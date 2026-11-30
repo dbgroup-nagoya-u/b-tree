@@ -27,6 +27,28 @@ namespace dbgroup::index::b_tree
  * Global constants
  *############################################################################*/
 
+/// @brief The default page size of each node.
+constexpr size_t kDefaultPageSize = 4096;
+
+/// @brief The default ratio of the size threshold for invoking a
+/// merge-operation to page sizes.
+constexpr double kDefaultMinNodeSizeRatio = 0.125;
+
+/// @brief The default ratio of the maximum size of merged nodes to page sizes.
+constexpr double kDefaultMaxMergedSizeRatio = 0.5;
+
+/// @brief The default fill factor of leaf nodes for bulkloading.
+constexpr double kDefaultLeafFillFactor = 0.9;
+
+/// @brief The default fill factor of inner nodes for bulkloading.
+constexpr double kDefaultInnerFillFactor = 0.9;
+
+/// @brief The default time interval for garbage collection [ms].
+constexpr size_t kDefaultGCTime = 100;
+
+/// @brief The default number of worker threads for garbage collection.
+constexpr size_t kDefaultGCThreadNum = 1;
+
 /// @brief A bit mask for using all bits.
 constexpr uint32_t kNoMask = ~0U;
 
@@ -35,28 +57,6 @@ constexpr uint32_t kInsDelMask = 0xFFFF'FC00U;
 
 /// @brief A bit mask for extracting SMO versions.
 constexpr uint32_t kSMOMask = 0xFFF0'0000U;
-
-/// @brief The default time interval for garbage collection [ms].
-constexpr size_t kDefaultGCTime = 100;
-
-/// @brief The default number of worker threads for garbage collection.
-constexpr size_t kDefaultGCThreadNum = 1;
-
-/// @brief The default page size of each node.
-constexpr size_t kDefaultPageSize = 4096;
-
-/// @brief The default fill factor of leaf nodes for bulkloading.
-constexpr double kDefaultLeafFillFactor = 0.9;
-
-/// @brief The default fill factor of inner nodes for bulkloading.
-constexpr double kDefaultInnerFillFactor = 0.9;
-
-/// @brief The default ratio of the size threshold for invoking a
-/// merge-operation to page sizes.
-constexpr double kDefaultMinNodeSizeRatio = 0.125;
-
-/// @brief The default ratio of the maximum size of merged nodes to page sizes.
-constexpr double kDefaultMaxMergedSizeRatio = 0.5;
 
 /*############################################################################*
  * Tuning parameters for B+trees

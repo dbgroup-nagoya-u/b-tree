@@ -1156,7 +1156,7 @@ class BTree
   static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
 
   /// @brief The expected size of records.
-  static constexpr uint32_t kRecLen = (sizeof(Key) + kMaxPaySize + kWordSize);
+  static constexpr uint32_t kRecSize = (sizeof(Key) + kMaxPaySize + kWordSize);
 
   /*##########################################################################*
    * Internal classes
@@ -1253,40 +1253,6 @@ class BTree
   }
 
   /**
-   * @brief Search a target node horizontally.
-   *
-   * @param[in,out] node A target node.
-   * @param[in,out] grd The guard instance of a target node.
-   * @param[in] key A search key.
-   * @param[in] reverse A flag for searching in reverse order.
-   * @retval true if a container node has been found.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  static auto
-  SearchHorizontally(  //
-      NodeHeader*& node,
-      OptGuard& grd,
-      const Key& key,
-      const bool reverse = false) noexcept  //
-      -> bool
-  {
-    uint32_t i = 0;
-    while (true) {
-      auto* const sib_node = node->GetSibNode();
-      const auto removed = node->Removed();
-      const auto included = node->Include(key, reverse);
-      if (!grd.VerifyVersion(kSMOMask)) continue;
-
-      if (!removed && included) return true;
-      if (!sib_node || i++ > 0) return false;  // the traversed path may be too old
-
-      node = sib_node;
-      grd = node->GetGuard();
-    }
-  }
-
-  /**
    * @brief Search a node that may have a target key.
    *
    * @param[in,out] stack A stack of traversed nodes.
@@ -1328,6 +1294,40 @@ class BTree
         stack.emplace_back(std::exchange(node, child));
       }
     out:;  // the current node has been removed or too old, so retry
+    }
+  }
+
+  /**
+   * @brief Search a target node horizontally.
+   *
+   * @param[in,out] node A target node.
+   * @param[in,out] grd The guard instance of a target node.
+   * @param[in] key A search key.
+   * @param[in] reverse A flag for searching in reverse order.
+   * @retval true if a container node has been found.
+   * @retval false otherwise.
+   */
+  [[nodiscard]]
+  static auto
+  SearchHorizontally(  //
+      NodeHeader*& node,
+      OptGuard& grd,
+      const Key& key,
+      const bool reverse = false) noexcept  //
+      -> bool
+  {
+    uint32_t i = 0;
+    while (true) {
+      auto* const sib_node = node->GetSibNode();
+      const auto removed = node->Removed();
+      const auto included = node->Include(key, reverse);
+      if (!grd.VerifyVersion(kSMOMask)) continue;
+
+      if (!removed && included) return true;
+      if (!sib_node || i++ > 0) return false;  // the traversed path may be too old
+
+      node = sib_node;
+      grd = node->GetGuard();
     }
   }
 
@@ -1696,7 +1696,7 @@ class BTree
     auto nodes = ConstructSingleLevel<Entry>(iter, n, level++, leaf_fill, owner, has_prev);
     while (true) {
       n = nodes.size();
-      if (n < 2UL * (page_size_ / kRecLen)) break;
+      if (n < 2UL * (page_size_ / kRecSize)) break;
       nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++, inner_fill, owner);
     }
     return {level, std::move(nodes), std::move(owner)};
@@ -1778,7 +1778,7 @@ class BTree
     }
 
     std::vector<NodeEntry> nodes{};
-    nodes.reserve(2UL * (page_size_ / kRecLen) * trees.size());
+    nodes.reserve(2UL * (page_size_ / kRecSize) * trees.size());
     NodeHeader* prev_node = nullptr;
     for (auto& [p_level, p_nodes, p_owner] : trees) {
       for (auto cur = p_level; cur < level; ++cur) {
@@ -1820,7 +1820,7 @@ class BTree
       -> std::vector<NodeEntry>
   {
     std::vector<NodeEntry> nodes{};
-    nodes.reserve((n / (page_size_ / kRecLen)) + 1);
+    nodes.reserve((n / (page_size_ / kRecSize)) + 1);
     const auto iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
       auto*& slot = owner.nodes.emplace_back();
