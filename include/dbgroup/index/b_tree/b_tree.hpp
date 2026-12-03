@@ -126,8 +126,15 @@ class BTree
    *
    * If a garbage collector is given, the built B+tree shares it, and so the
    * parameters of garbage collection are ignored.
+   *
+   * @tparam T A class to be constructed (this class or a class whose
+   * constructors receive the same arguments, such as `BTreeFixLen`).
    */
-  class Builder;
+  template <class T>
+  class BuilderFor;
+
+  /// @brief A class for constructing B+trees with given parameters.
+  using Builder = BuilderFor<BTree>;
 
   /*##########################################################################*
    * Public constructors and assignment operators
@@ -989,26 +996,27 @@ class BTree
     std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack_{};
   };
 
-  class Builder
+  template <class T>
+  class BuilderFor
   {
    public:
     /*########################################################################*
      * Public constructors and assignment operators
      *########################################################################*/
 
-    Builder() = default;
+    BuilderFor() = default;
 
-    Builder(const Builder&) = default;
-    Builder(Builder&&) noexcept = default;
+    BuilderFor(const BuilderFor&) = default;
+    BuilderFor(BuilderFor&&) noexcept = default;
 
-    auto operator=(const Builder&) -> Builder& = default;
-    auto operator=(Builder&&) noexcept -> Builder& = default;
+    auto operator=(const BuilderFor&) -> BuilderFor& = default;
+    auto operator=(BuilderFor&&) noexcept -> BuilderFor& = default;
 
     /*########################################################################*
      * Public destructors
      *########################################################################*/
 
-    ~Builder() = default;
+    ~BuilderFor() = default;
 
     /*########################################################################*
      * Public utilities
@@ -1025,12 +1033,12 @@ class BTree
     [[nodiscard]]
     auto
     Build() const  //
-        -> std::unique_ptr<BTree>
+        -> std::unique_ptr<T>
     {
       if (gc_) {
-        return std::make_unique<BTree>(gc_, page_size_, min_node_size_, max_merged_size_);
+        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_);
       }
-      return std::make_unique<BTree>(  //
+      return std::make_unique<T>(  //
           page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_);
     }
 
@@ -1045,7 +1053,7 @@ class BTree
     auto
     SetPageSize(                          //
         const size_t page_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       page_size_ = page_size;
       return *this;
@@ -1059,7 +1067,7 @@ class BTree
     auto
     SetGCInterval(                             //
         const size_t gc_interval_ms) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_interval_ = gc_interval_ms;
       return *this;
@@ -1073,7 +1081,7 @@ class BTree
     auto
     SetGCThreadNum(                           //
         const size_t gc_thread_num) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_thread_num_ = gc_thread_num;
       return *this;
@@ -1086,7 +1094,7 @@ class BTree
     auto
     SetMinNodeSize(                           //
         const size_t min_node_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       min_node_size_ = min_node_size;
       return *this;
@@ -1099,7 +1107,7 @@ class BTree
     auto
     SetMaxMergedSize(                           //
         const size_t max_merged_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       max_merged_size_ = max_merged_size;
       return *this;
@@ -1114,7 +1122,7 @@ class BTree
     auto
     SetGC(                                //
         std::shared_ptr<GC> gc) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_ = std::move(gc);
       return *this;
@@ -2121,9 +2129,17 @@ class BTreeFixLen : public FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Del
    * Type aliases
    *##########################################################################*/
 
-  using Wrapper = FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>;
+  using Index = BTree<Key, Payload, Comp, GC, Lock, Delta>;
+  using Wrapper = FixLenWrapper<Index>;
 
  public:
+  /*##########################################################################*
+   * Public type declarations
+   *##########################################################################*/
+
+  /// @brief A class for constructing B+trees with given parameters.
+  using Builder = typename Index::template BuilderFor<BTreeFixLen>;
+
   /*##########################################################################*
    * Public constructors and assignment operators
    *##########################################################################*/
