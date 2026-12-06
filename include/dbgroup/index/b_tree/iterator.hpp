@@ -134,7 +134,7 @@ class Iterator
       , key_len_{obj.key_len_}
       , pay_len_{obj.pay_len_}
       , root_{obj.root_}
-      , end_key_{obj.end_key_}
+      , end_key_{std::move(obj.end_key_)}
       , gc_grd_{std::move(obj.gc_grd_)}
       , stack_{std::move(obj.stack_)}
   {
@@ -159,7 +159,7 @@ class Iterator
     key_len_ = rhs.key_len_;
     pay_len_ = rhs.pay_len_;
     root_ = rhs.root_;
-    end_key_ = rhs.end_key_;
+    end_key_ = std::move(rhs.end_key_);
     gc_grd_ = std::move(rhs.gc_grd_);
     stack_ = std::move(rhs.stack_);
     std::memcpy(key_, rhs.key_, kMaxKeySize);
