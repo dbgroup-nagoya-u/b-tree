@@ -166,6 +166,30 @@ class NodeHeader
    *##########################################################################*/
 
   /**
+   * @return The page size of this node.
+   * @note This parameter is immutable (readable without locks).
+   */
+  [[nodiscard]]
+  constexpr auto
+  PageSize() const noexcept  //
+      -> uint32_t
+  {
+    return page_size_;
+  }
+
+  /**
+   * @return The alignment size of this node.
+   * @note This parameter is immutable (readable without locks).
+   */
+  [[nodiscard]]
+  constexpr auto
+  AlignVal() const noexcept  //
+      -> uint32_t
+  {
+    return align_val_;
+  }
+
+  /**
    * @return The level where this node is.
    * @note This parameter is immutable (readable without locks).
    */

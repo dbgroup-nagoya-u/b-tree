@@ -51,6 +51,9 @@ constexpr uint32_t kHeaderSize = 32;
 /// level regardless of fill factors.
 constexpr uint32_t kMinBulkRecNum = 2;
 
+/// @brief The initial capacity of a node stack.
+constexpr uint32_t kInitialHeight = 8;
+
 /*############################################################################*
  * Global utilities
  *############################################################################*/
