@@ -528,16 +528,20 @@ class BTree
    * @brief Bulkload specified key/payload pairs.
    *
    * This function loads the given entries into this index. Keys in the entries
-   * must be unique and sorted in ascending order.
+   * must be unique and sorted in ascending order. This function uses only the
+   * threads needed to assign at most `entries_per_thread` entries to each
+   * thread.
    *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
-   * @param thread_num The number of threads used for bulkload.
+   * @param thread_num The maximum number of threads used for bulkload.
    * @param leaf_fill The ratio of records to the capacity of leaf nodes.
    * @param inner_fill The ratio of records to the capacity of inner nodes.
-   * @throws std::invalid_argument if the fill factors are invalid, or the
-   * entries have invalid key/payload lengths or are not sorted without
-   * duplicates.
+   * @param entries_per_thread The maximum number of entries assigned to each
+   * thread.
+   * @throws std::invalid_argument if the fill factors are invalid,
+   * `entries_per_thread` is zero, or the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
    * @throws std::logic_error if this index is not empty.
    * @note This function must not be called concurrently with other APIs. For
    * variable-length payloads, each entry must be a tuple of a key, a payload,
@@ -554,22 +558,26 @@ class BTree
       const std::vector<Entry>& entries,
       const size_t thread_num = 1,
       const double leaf_fill = kDefaultLeafFillFactor,
-      const double inner_fill = kDefaultInnerFillFactor)
+      const double inner_fill = kDefaultInnerFillFactor,
+      const size_t entries_per_thread = kDefaultBulkloadEntriesPerThread)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their lengths.");
     VerifyFillFactor(leaf_fill);
     VerifyFillFactor(inner_fill);
+    VerifyEntriesPerThread(entries_per_thread);
     if (entries.empty()) return;
     VerifyEmptiness();
 
     // construct nodes owned by `owner` until they are linked to this tree
     const auto rec_num = entries.size();
+    const auto max_th_num = (rec_num + entries_per_thread - 1) / entries_per_thread;
+    const auto th_num = std::min(thread_num, max_th_num);
     auto [level, nodes, owner] =
-        (thread_num <= 1 || rec_num < thread_num)
+        (th_num <= 1)
             ? BulkloadWithSingleThread<Entry>(entries.cbegin(), rec_num, leaf_fill, inner_fill)
-            : BulkloadWithMultiThreads<Entry>(entries, thread_num, leaf_fill, inner_fill);
+            : BulkloadWithMultiThreads<Entry>(entries, th_num, leaf_fill, inner_fill);
 
     // create upper layers until a root node is created
     while (nodes.size() > 1) {
@@ -1388,6 +1396,22 @@ class BTree
     const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
     if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
+    }
+  }
+
+  /**
+   * @brief Check whether a given number of entries for each thread is valid.
+   *
+   * @param entries_per_thread The maximum number of entries assigned to each
+   * thread in bulkloading.
+   * @throws std::invalid_argument if the number is zero.
+   */
+  static void
+  VerifyEntriesPerThread(  //
+      const size_t entries_per_thread)
+  {
+    if (entries_per_thread == 0) [[unlikely]] {
+      throw std::invalid_argument{"The number of entries for each thread must be positive."};
     }
   }
 

@@ -132,6 +132,9 @@ constexpr size_t kVarPayLen = 8;
 /// @brief The number of threads for multi-threaded bulkloading.
 constexpr size_t kBulkThreadNum = 4;
 
+/// @brief The number of entries for each thread to use all the given threads.
+constexpr size_t kMinEntriesPerThread = 1;
+
 /*############################################################################*
  * Global type aliases
  *############################################################################*/
@@ -292,6 +295,24 @@ ReadVar(  //
   if (!index.Read(key, kLen, &buf)) return std::nullopt;
   const auto payload = std::span{buf.data}.first(buf.len);
   return std::vector<std::byte>(payload.begin(), payload.end());
+}
+
+/**
+ * @brief Bulkload entries with all the given threads.
+ *
+ * @param index A target index.
+ * @param entries All entries for bulkload.
+ * @param thread_num The number of threads used for bulkload.
+ */
+template <class T>
+void
+BulkloadWithThreads(  //
+    T& index,
+    const std::vector<Entry>& entries,
+    const size_t thread_num)
+{
+  index.Bulkload(entries, thread_num, kDefaultLeafFillFactor, kDefaultInnerFillFactor,
+                 kMinEntriesPerThread);
 }
 
 /**
@@ -824,9 +845,34 @@ TEST(BTreeBulkloadTest, EntriesCanBeBulkloadedWithMultipleThreads)
 {
   for (const size_t thread_num : {1UL, 2UL, kBulkThreadNum}) {
     Index index{};
-    index.Bulkload(MakeEntries(kRecNum), thread_num);
+    BulkloadWithThreads(index, MakeEntries(kRecNum), thread_num);
     VerifyRecords(index, kRecNum);
   }
+}
+
+TEST(BTreeBulkloadTest, ThreadsAreLimitedByEntriesPerThread)
+{
+  // the default number of entries for each thread limits the threads to one
+  static_assert(kRecNum < kDefaultBulkloadEntriesPerThread);
+  Index index{};
+  index.Bulkload(MakeEntries(kRecNum), kBulkThreadNum);
+  VerifyRecords(index, kRecNum);
+
+  // two threads are used for the entries more than the limit
+  constexpr size_t kEntriesPerThread = kRecNum / 2 + 1;
+  Index limited{};
+  limited.Bulkload(MakeEntries(kRecNum), kBulkThreadNum, kDefaultLeafFillFactor,
+                   kDefaultInnerFillFactor, kEntriesPerThread);
+  VerifyRecords(limited, kRecNum);
+}
+
+TEST(BTreeBulkloadTest, ZeroEntriesPerThreadThrowsException)
+{
+  Index index{};
+  EXPECT_THROW(index.Bulkload(MakeEntries(kRecNum), kBulkThreadNum, kDefaultLeafFillFactor,
+                              kDefaultInnerFillFactor, 0),
+               std::invalid_argument);
+  EXPECT_EQ(index.MemoryUsageDetailed().size(), 1UL);
 }
 
 TEST(BTreeBulkloadTest, PartialTreesWithDifferentHeightsAreMerged)
@@ -844,7 +890,7 @@ TEST(BTreeBulkloadTest, PartialTreesWithDifferentHeightsAreMerged)
   constexpr size_t kThreadNum = 2;
   constexpr size_t kTotalNum = kThreadNum * kLowRecNum + 1;
   Index index{kSmallPageSize};
-  index.Bulkload(MakeEntries(kTotalNum), kThreadNum);
+  BulkloadWithThreads(index, MakeEntries(kTotalNum), kThreadNum);
   VerifyRecords(index, kTotalNum);
 
   // the lower partial tree has been raised to the height of the other one
@@ -910,12 +956,12 @@ TEST(BTreeBulkloadTest, UnsortedEntriesThrowExceptionAndKeepIndexEmpty)
   std::swap(entries[kRecNum - 2], entries[kRecNum - 1]);  // after constructing many nodes
   for (const size_t thread_num : {1UL, kBulkThreadNum}) {
     Index index{};
-    EXPECT_THROW(index.Bulkload(entries, thread_num), std::invalid_argument);
+    EXPECT_THROW(BulkloadWithThreads(index, entries, thread_num), std::invalid_argument);
     EXPECT_EQ(index.MemoryUsageDetailed().size(), 1UL);
     EXPECT_FALSE(ReadFix(index, 0));
 
     // the index remains available for bulkloading
-    index.Bulkload(MakeEntries(kRecNum), thread_num);
+    BulkloadWithThreads(index, MakeEntries(kRecNum), thread_num);
     VerifyRecords(index, kRecNum);
   }
 }
@@ -926,10 +972,10 @@ TEST(BTreeBulkloadTest, DuplicateKeysAtPartitionBoundaryThrowException)
   auto entries = MakeEntries(kRecNum);
   std::get<0>(entries[kPartSize]) = std::get<0>(entries[kPartSize - 1]);
   Index index{};
-  EXPECT_THROW(index.Bulkload(entries, kBulkThreadNum), std::invalid_argument);
+  EXPECT_THROW(BulkloadWithThreads(index, entries, kBulkThreadNum), std::invalid_argument);
   EXPECT_EQ(index.MemoryUsageDetailed().size(), 1UL);
 
-  index.Bulkload(MakeEntries(kRecNum), kBulkThreadNum);
+  BulkloadWithThreads(index, MakeEntries(kRecNum), kBulkThreadNum);
   VerifyRecords(index, kRecNum);
 }
 
