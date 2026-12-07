@@ -43,10 +43,6 @@ constexpr double kDefaultLeafFillFactor = 0.9;
 /// @brief The default fill factor of inner nodes for bulkloading.
 constexpr double kDefaultInnerFillFactor = 0.9;
 
-/// @brief The default maximum number of entries assigned to each thread in
-/// bulkloading.
-constexpr size_t kDefaultBulkloadEntriesPerThread = 5'000'000;
-
 /// @brief The default time interval for garbage collection [ms].
 constexpr size_t kDefaultGCTime = 100;
 

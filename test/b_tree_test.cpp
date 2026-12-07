@@ -39,6 +39,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/bulkload.hpp>
 #include <dbgroup/index/utility.hpp>  // IWYU pragma: keep (specializes IsVarLenData)
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
@@ -853,7 +854,7 @@ TEST(BTreeBulkloadTest, EntriesCanBeBulkloadedWithMultipleThreads)
 TEST(BTreeBulkloadTest, ThreadsAreLimitedByEntriesPerThread)
 {
   // the default number of entries for each thread limits the threads to one
-  static_assert(kRecNum < kDefaultBulkloadEntriesPerThread);
+  static_assert(kRecNum < bulkload::kDefaultEntriesPerThread);
   Index index{};
   index.Bulkload(MakeEntries(kRecNum), kBulkThreadNum);
   VerifyRecords(index, kRecNum);

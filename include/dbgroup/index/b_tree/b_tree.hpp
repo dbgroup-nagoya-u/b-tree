@@ -20,11 +20,10 @@
 // C++ standard libraries
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <future>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +34,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/bulkload.hpp>
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
@@ -559,21 +559,20 @@ class BTree
       const size_t thread_num = 1,
       const double leaf_fill = kDefaultLeafFillFactor,
       const double inner_fill = kDefaultInnerFillFactor,
-      const size_t entries_per_thread = kDefaultBulkloadEntriesPerThread)
+      const size_t entries_per_thread = bulkload::kDefaultEntriesPerThread)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their lengths.");
     VerifyFillFactor(leaf_fill);
     VerifyFillFactor(inner_fill);
-    VerifyEntriesPerThread(entries_per_thread);
+    bulkload::VerifyEntriesPerThread(entries_per_thread);
     if (entries.empty()) return;
     VerifyEmptiness();
 
     // construct nodes owned by `owner` until they are linked to this tree
     const auto rec_num = entries.size();
-    const auto max_th_num = (rec_num + entries_per_thread - 1) / entries_per_thread;
-    const auto th_num = std::min(thread_num, max_th_num);
+    const auto th_num = bulkload::GetThreadNum(rec_num, thread_num, entries_per_thread);
     auto [level, nodes, owner] =
         (th_num <= 1)
             ? BulkloadWithSingleThread<Entry>(entries.cbegin(), rec_num, leaf_fill, inner_fill)
@@ -1123,24 +1122,28 @@ class BTree
       const double inner_fill)  //
       -> BulkResult
   {
-    // the destructors of futures wait for the running worker threads
-    std::vector<std::future<BulkResult>> futures{};
-    futures.reserve(thread_num);
-    auto iter = entries.cbegin();
+    // divide the entries into partitions whose sizes differ by at most one
     const auto rec_num = entries.size();
+    std::vector<size_t> offsets(thread_num + 1);
     for (size_t i = 0; i < thread_num; ++i) {
-      const size_t n = (rec_num + i) / thread_num;
-      futures.emplace_back(
-          std::async(std::launch::async, [this, iter, n, leaf_fill, inner_fill, has_prev = i > 0] {
-            return BulkloadWithSingleThread<Entry>(iter, n, leaf_fill, inner_fill, has_prev);
-          }));
-      iter += n;
+      offsets[i + 1] = offsets[i] + ((rec_num + i) / thread_num);
     }
+
+    // the partial trees are released with `results` if any task fails
+    std::vector<std::optional<BulkResult>> results(thread_num);
+    bulkload::RunTasksInParallel(thread_num, [&](const size_t id) {
+      const auto begin = offsets[id];
+      results[id].emplace(BulkloadWithSingleThread<Entry>(
+          std::next(entries.cbegin(), static_cast<std::ptrdiff_t>(begin)), offsets[id + 1] - begin,
+          leaf_fill, inner_fill, id > 0));
+    });
 
     std::vector<BulkResult> trees{};
     trees.reserve(thread_num);
-    for (auto& future : futures) {
-      trees.emplace_back(future.get());
+    for (auto& result : results) {
+      // every task has succeeded if `RunTasksInParallel` returns
+      assert(result);
+      trees.emplace_back(std::move(*result));  // NOLINT(bugprone-unchecked-optional-access)
     }
     return MergePartialTrees(std::move(trees), inner_fill);
   }
@@ -1389,29 +1392,11 @@ class BTree
   VerifyFillFactor(  //
       const double fill_factor) const
   {
-    if (std::isnan(fill_factor) || fill_factor <= 0.0 || fill_factor > 1.0) [[unlikely]] {
-      throw std::invalid_argument{"The fill factor must be in (0, 1]."};
-    }
+    bulkload::VerifyFillFactor(fill_factor);
     const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
     const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
     if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
-    }
-  }
-
-  /**
-   * @brief Check whether a given number of entries for each thread is valid.
-   *
-   * @param entries_per_thread The maximum number of entries assigned to each
-   * thread in bulkloading.
-   * @throws std::invalid_argument if the number is zero.
-   */
-  static void
-  VerifyEntriesPerThread(  //
-      const size_t entries_per_thread)
-  {
-    if (entries_per_thread == 0) [[unlikely]] {
-      throw std::invalid_argument{"The number of entries for each thread must be positive."};
     }
   }
 
