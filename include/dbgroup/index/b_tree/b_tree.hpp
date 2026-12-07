@@ -43,7 +43,6 @@
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
@@ -821,6 +820,9 @@ class BTree
   /// @brief The initial capacity of a node stack.
   static constexpr uint32_t kInitialHeight = component::kInitialHeight;
 
+  /// @brief The maximum size of keys.
+  static constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
+
   /// @brief The maximum size of payloads.
   static constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
@@ -969,9 +971,11 @@ class BTree
       NodeHeader* const l_child,
       SIXGuard l_grd)
   {
+    // keep the separator key in a local buffer until the down link is inserted
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
     Key key;
     uint32_t key_len;
-    auto* const r_child = new (AllocPage()) NodeHeader{l_child, l_grd, key, key_len};
+    auto* const r_child = new (AllocPage()) NodeHeader{l_child, l_grd, key_buf, key, key_len};
 
     const auto level = l_child->Level() + 1;
     while (true) {
@@ -1004,9 +1008,6 @@ class BTree
 
       Split(stack, node, std::move(six_grd));
       stack.emplace_back(node);
-    }
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
     }
   }
 
@@ -1042,7 +1043,8 @@ class BTree
       return;
     }
 
-    const auto key = l_child->GetHighKey().first;
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
+    const auto key = l_child->GetHighKey(key_buf);
     while (true) {
       auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
       if (!tmp_node) break;  // the parent level has been removed
@@ -1066,9 +1068,6 @@ class BTree
       }
       gc_->AddGarbage(r_child, page_size_);
       break;
-    }
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
     }
   }
 
@@ -1324,7 +1323,6 @@ class BTree
       throw std::invalid_argument{"The page size must be 512, 1024, 2048, ..., or 65536."};
     }
 
-    constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
     constexpr uint32_t kMaxRecSize =  // a child pointer is the payload of inner nodes
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;

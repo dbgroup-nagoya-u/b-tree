@@ -32,7 +32,6 @@
 // our libraries
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/utility.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
@@ -72,7 +71,6 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   using Header::rec_num_;
   using Header::sib_node_;
   using Header::usage_;
-  using typename Header::KeyWOPtr;
   using typename Header::SIXGuard;
   using typename Header::XGuard;
 
@@ -120,11 +118,16 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   }
 
   /**
+   * @param buf A buffer that has `kMaxKeySize` bytes (only used for
+   * variable-length keys).
    * @return The lowest key.
+   * @note For variable-length keys, the returned key refers to the given
+   * buffer, and so it is not overwritten by loading other keys.
    */
   [[nodiscard]]
   auto
-  GetLowKey() const  //
+  GetLowKey(                                                 //
+      [[maybe_unused]] std::byte* const buf) const noexcept  //
       -> Key
   {
     assert(rec_num_ > 0);
@@ -133,9 +136,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     const auto meta = meta_arr_[0];
     const auto* const src_addr = ShiftAddr(this, meta.offset);
     if constexpr (IsVarLenData<Key>()) {
-      const auto key_len = meta.key_len;
-      key = ::dbgroup::memory::Allocate<KeyWOPtr>(key_len);
-      std::memcpy(key, src_addr, key_len);
+      key = std::bit_cast<Key>(buf);
+      std::memcpy(key, src_addr, meta.key_len);
     } else {
       std::memcpy(&key, src_addr, sizeof(Key));
     }

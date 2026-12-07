@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -32,7 +31,6 @@
 #include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/utility.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
@@ -106,7 +104,10 @@ class NodeHeader
    * @param[in] l_node A left (source) node.
    * @param[in,out] l_grd The SIX-lock guard of the left node, which is released
    * after splitting.
-   * @param[out] key A separator key between the split nodes.
+   * @param[out] key_buf A buffer that has `kMaxKeySize` bytes for copying the
+   * separator key (only used for variable-length keys).
+   * @param[out] key A separator key between the split nodes, which refers to
+   * `key_buf` for variable-length keys.
    * @param[out] key_len The length of the separator key.
    * @note This is a split right node.
    * @note The left node is X-locked only while the split-left records are
@@ -115,6 +116,7 @@ class NodeHeader
   explicit NodeHeader(  //
       NodeHeader* const l_node,
       SIXGuard& l_grd,
+      std::byte* const key_buf,
       Key& key,
       uint32_t& key_len)
       : page_size_{l_node->page_size_}
@@ -137,7 +139,8 @@ class NodeHeader
     tmp->template CopyRecords<kSplit>(l_node, pos, l_node->rec_num_, sep_size);
     const auto sep_meta = l_node->meta_arr_[pos];
     tmp->CopyHighKey(ShiftAddr(l_node, sep_meta.offset), sep_meta.key_len);
-    std::tie(key, key_len) = tmp->GetHighKey();  // keep the separator key
+    key = tmp->GetHighKey(key_buf);  // keep the separator key
+    key_len = sep_meta.key_len;
 
     // copy split-right records to this node
     CopyHighKey(ShiftAddr(l_node, offset_), l_node->hk_len_);
@@ -245,26 +248,29 @@ class NodeHeader
   }
 
   /**
-   * @retval 1st: A separator key.
-   * @retval 2nd: The length of a separator key.
+   * @param buf A buffer that has `kMaxKeySize` bytes (only used for
+   * variable-length keys).
+   * @return The highest key.
+   * @note For variable-length keys, the returned key refers to the given
+   * buffer, and so it is not overwritten by loading other keys.
    */
   [[nodiscard]]
   auto
-  GetHighKey() const  //
-      -> std::pair<Key, uint32_t>
+  GetHighKey(                                                //
+      [[maybe_unused]] std::byte* const buf) const noexcept  //
+      -> Key
   {
     assert(hk_len_ > 0);
 
+    Key key;
     const auto* const src_addr = ShiftAddr(this, page_size_ - hk_len_);
     if constexpr (IsVarLenData<Key>()) {
-      auto* const key = ::dbgroup::memory::Allocate<KeyWOPtr>(hk_len_);
+      key = std::bit_cast<Key>(buf);
       std::memcpy(key, src_addr, hk_len_);
-      return {key, hk_len_};
     } else {
-      Key key{};
       std::memcpy(&key, src_addr, sizeof(Key));
-      return {key, sizeof(Key)};
     }
+    return key;
   }
 
   /**

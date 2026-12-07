@@ -34,7 +34,6 @@
 #include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/utility.hpp>
-#include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
@@ -541,7 +540,8 @@ class Iterator
   {
     OptGuard grd{};
     NodeHeader* sib_node = node_->GetSibNode();
-    const auto key = node_->GetHighKey().first;
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
+    const auto key = node_->GetHighKey(key_buf);
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
@@ -552,11 +552,7 @@ class Iterator
     } while (!grd.VerifyVersion(kNoMask));
 
     // deleted records are skipped when fetching, so start from the high key
-    const auto pos = node_->SearchRecord(key).second;
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
-    }
-    return pos;
+    return node_->SearchRecord(key).second;
   }
 
   /**
@@ -582,7 +578,8 @@ class Iterator
       stack_.pop_back();
     }
 
-    const auto key = node_->GetLowKey();
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
+    const auto key = node_->GetLowKey(key_buf);
     while (true) {
       SearchNodeBackward(key);
       auto& [node, _, grd] = stack_.back();
@@ -590,11 +587,7 @@ class Iterator
       if (grd.VerifyVersion(kNoMask)) break;
     }
 
-    const auto pos = node_->SearchRecord(key).second - 1;
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
-    }
-    return pos;
+    return node_->SearchRecord(key).second - 1;
   }
 
   /*##########################################################################*
