@@ -294,10 +294,10 @@ class Iterator
   static constexpr uint32_t kInitialHeight = component::kInitialHeight;
 
   /// @brief The maximum size of keys.
-  static constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
+  static constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
 
   /// @brief The maximum size of payloads.
-  static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
+  static constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
   /*##########################################################################*
    * Internal utilities for initialization

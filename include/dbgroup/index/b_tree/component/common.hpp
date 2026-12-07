@@ -18,10 +18,8 @@
 #define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_COMMON_HPP_
 
 // C++ standard libraries
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
 
 // our libraries
 #include <dbgroup/constants.hpp>
@@ -59,30 +57,6 @@ constexpr uint32_t kInitialHeight = 8;
  *############################################################################*/
 
 /**
- * @tparam T A target key class.
- * @return The maximum size for storing a given key class.
- */
-template <class T>
-constexpr auto
-MaxKeySize() noexcept  //
-    -> uint32_t
-{
-  return IsVarLenData<T>() ? kMaxVarKeySize : sizeof(T);
-}
-
-/**
- * @tparam T A target payload class.
- * @return The maximum size for storing a given payload class.
- */
-template <class T>
-constexpr auto
-MaxPaySize() noexcept  //
-    -> uint32_t
-{
-  return IsVarLenData<T>() ? kMaxVarPaySize : sizeof(T);
-}
-
-/**
  * @tparam Key A target key class.
  * @param page_size The page size for each node.
  * @return The capacity of a node for bulkloading records.
@@ -94,78 +68,7 @@ GetBulkCapacity(                        //
     const uint32_t page_size) noexcept  //
     -> uint32_t
 {
-  return page_size - kHeaderSize - MaxKeySize<Key>();
-}
-
-/**
- * @brief Throw `std::invalid_argument` with a given message.
- *
- * @param msg An error message.
- * @throws std::invalid_argument Always.
- * @note This function is not inlined so that callers keep only comparisons
- * and branches in their hot paths, which promotes inlining verifiers.
- */
-[[noreturn]] [[gnu::cold]] [[gnu::noinline]] inline void
-ThrowInvalidArgument(  //
-    const char* msg)
-{
-  throw std::invalid_argument{msg};
-}
-
-/*############################################################################*
- * Global verifiers
- *############################################################################*/
-
-/**
- * @brief Check whether a given key length is valid.
- *
- * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
- * fixed-length keys must have just `sizeof(Key)` bytes.
- *
- * @tparam Key A class of keys.
- * @param key_len The length of a target key.
- * @throws std::invalid_argument if the key length is invalid.
- */
-template <class Key>
-void
-VerifyKeyLength(  //
-    const size_t key_len)
-{
-  if constexpr (IsVarLenData<Key>()) {
-    if (key_len == 0 || key_len > kMaxVarKeySize) [[unlikely]] {
-      ThrowInvalidArgument("The key length must be in [1, kMaxVarKeySize].");
-    }
-  } else {
-    if (key_len != sizeof(Key)) [[unlikely]] {
-      ThrowInvalidArgument("The key length must be equal to sizeof(Key).");
-    }
-  }
-}
-
-/**
- * @brief Check whether a given payload length is valid.
- *
- * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
- * fixed-length payloads must have just `sizeof(Payload)` bytes.
- *
- * @tparam Payload A class of payloads.
- * @param pay_len The length of a target payload.
- * @throws std::invalid_argument if the payload length is invalid.
- */
-template <class Payload>
-void
-VerifyPayloadLength(  //
-    const size_t pay_len)
-{
-  if constexpr (IsVarLenData<Payload>()) {
-    if (pay_len > kMaxVarPaySize) [[unlikely]] {
-      ThrowInvalidArgument("The payload length must be in [0, kMaxVarPaySize].");
-    }
-  } else {
-    if (pay_len != sizeof(Payload)) [[unlikely]] {
-      ThrowInvalidArgument("The payload length must be equal to sizeof(Payload).");
-    }
-  }
+  return page_size - kHeaderSize - static_cast<uint32_t>(MaxSize<Key, kMaxVarKeySize>());
 }
 
 }  // namespace dbgroup::index::b_tree::component

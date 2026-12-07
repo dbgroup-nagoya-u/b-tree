@@ -403,7 +403,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       Merger<Payload, T> merger,
       SIXGuard& six_grd)
   {
-    constexpr uint32_t kMaxPaySize = MaxPaySize<Payload>();
+    constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
     const void* src = GetSrcAddr(payload);
     size_t len = pay_len;
@@ -498,8 +498,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     const auto begin = iter;
     this->BulkloadImpl(iter, iter_end, fill_factor, [&](const BulkIter& it) {
       const auto [key, payload, key_len, pay_len] = ParseEntry(*it);
-      VerifyKeyLength<Key>(key_len);
-      VerifyPayloadLength<Payload>(pay_len);
+      VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+      VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
       if ((has_prev || it != begin) && !kLess(ParseKey(*std::prev(it)).first, key)) [[unlikely]] {
         throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
       }

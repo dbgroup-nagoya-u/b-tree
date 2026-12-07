@@ -537,7 +537,7 @@ class NodeHeader
   static constexpr bool kSplit = true;
 
   /// @brief The maximum size of keys.
-  static constexpr uint32_t kMaxKeySize = MaxKeySize<Key>();
+  static constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
 
   /*##########################################################################*
    * Internal utilities

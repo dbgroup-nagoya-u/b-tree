@@ -233,7 +233,7 @@ class BTree
       PayloadBuf* const out)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -266,7 +266,7 @@ class BTree
       const ScanKey& end_key = std::nullopt)  //
       -> Iterator<true>
   {
-    VerifyScanKeys(begin_key, end_key);
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
     return Iterator<true>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
   }
@@ -286,7 +286,7 @@ class BTree
       const ScanKey& end_key = std::nullopt)  //
       -> Iterator<false>
   {
-    VerifyScanKeys(begin_key, end_key);
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
     return Iterator<false>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
   }
@@ -342,8 +342,8 @@ class BTree
       Merger<Payload, Payload> merger = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -391,8 +391,8 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -450,8 +450,8 @@ class BTree
     static_assert(                                               //
         std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
         "The update API requires the pre-defined Payload or Delta types.");
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength<T>(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<T, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -493,7 +493,7 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
@@ -807,7 +807,7 @@ class BTree
   static constexpr uint32_t kInitialHeight = component::kInitialHeight;
 
   /// @brief The maximum size of payloads.
-  static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
+  static constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
   /// @brief The expected length of records in leaf nodes for bulkloading.
   static constexpr size_t kExpLeafRecLen = sizeof(Key) + sizeof(Payload) + component::kMetaSize;
@@ -1307,7 +1307,7 @@ class BTree
       throw std::invalid_argument{"The page size must be 512, 1024, 2048, ..., or 65536."};
     }
 
-    constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
+    constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
     constexpr uint32_t kMaxRecSize =  // a child pointer is the payload of inner nodes
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
@@ -1319,27 +1319,6 @@ class BTree
       throw std::invalid_argument{"The page size is too small to store records."};
     }
     return size;
-  }
-
-  /**
-   * @brief Verify a shared garbage collector.
-   *
-   * @param gc A garbage collector shared with other indexes.
-   * @return The verified garbage collector.
-   * @throws std::invalid_argument if the garbage collector is `nullptr`.
-   * @note This function is called in the member initializer list so that the
-   * garbage collector is verified before allocating a root node.
-   */
-  [[nodiscard]]
-  static auto
-  VerifyGC(                    //
-      std::shared_ptr<GC> gc)  //
-      -> std::shared_ptr<GC>
-  {
-    if (!gc) [[unlikely]] {
-      throw std::invalid_argument{"The garbage collector must not be nullptr."};
-    }
-    return gc;
   }
 
   /**
@@ -1436,60 +1415,6 @@ class BTree
     const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
     if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
-    }
-  }
-
-  /**
-   * @brief Check whether a given key length is valid.
-   *
-   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
-   * fixed-length keys must have just `sizeof(Key)` bytes.
-   *
-   * @param key_len The length of a target key.
-   * @throws std::invalid_argument if the key length is invalid.
-   */
-  static void
-  VerifyKeyLength(  //
-      const size_t key_len)
-  {
-    component::VerifyKeyLength<Key>(key_len);
-  }
-
-  /**
-   * @brief Check whether a given payload length is valid.
-   *
-   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
-   * fixed-length payloads must have just `sizeof(T)` bytes.
-   *
-   * @tparam T A payload class (`Payload` or `Delta`).
-   * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is invalid.
-   */
-  template <class T = Payload>
-  static void
-  VerifyPayloadLength(  //
-      const size_t pay_len)
-  {
-    component::VerifyPayloadLength<T>(pay_len);
-  }
-
-  /**
-   * @brief Check whether given scan keys have valid lengths.
-   *
-   * @param begin_key A begin key of a range scan (if exist).
-   * @param end_key An end key of a range scan (if exist).
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  static void
-  VerifyScanKeys(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key)
-  {
-    if (begin_key) {
-      VerifyKeyLength(std::get<1>(*begin_key));
-    }
-    if (end_key) {
-      VerifyKeyLength(std::get<1>(*end_key));
     }
   }
 
