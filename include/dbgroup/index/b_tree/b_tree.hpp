@@ -261,6 +261,10 @@ class BTree
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in forward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
    */
   [[nodiscard]]
   auto
@@ -281,6 +285,10 @@ class BTree
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in backward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
    */
   [[nodiscard]]
   auto
@@ -598,6 +606,8 @@ class BTree
   /**
    * @retval 1st: The actual usage of this index.
    * @retval 2nd: The allocated memory amount for this index.
+   * @note This function is not thread-safe. Call it only when no other
+   * threads access this index.
    */
   [[nodiscard]]
   auto
@@ -618,6 +628,8 @@ class BTree
    * @return The memory usage of each level.
    * @retval 1st: The actual usage of this index.
    * @retval 2nd: The allocated memory amount for this index.
+   * @note This function is not thread-safe. Call it only when no other
+   * threads access this index.
    */
   [[nodiscard]]
   auto
@@ -916,11 +928,13 @@ class BTree
   /**
    * @brief Traverse all nodes and perform a given function.
    *
+   * @tparam Func A class of functions that receive a node.
    * @param f A function to be performed to each node.
    */
+  template <class Func>
   void
   TraverseAllNodes(  //
-      std::function<void(NodeHeader*)> f) const
+      const Func& f) const
   {
     std::vector<std::pair<NodeHeader*, uint32_t>> stack{};
     stack.reserve(kInitialHeight);
