@@ -24,7 +24,6 @@
 // our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/index/utility.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/utility.hpp"

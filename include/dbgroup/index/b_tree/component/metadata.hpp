@@ -21,9 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 
-// our libraries
-#include <dbgroup/constants.hpp>
-
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
 

@@ -33,6 +33,7 @@
 #include "dbgroup/index/b_tree/component/common.hpp"
 #include "dbgroup/index/b_tree/component/metadata.hpp"
 #include "dbgroup/index/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
