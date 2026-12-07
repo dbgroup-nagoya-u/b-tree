@@ -809,8 +809,12 @@ class BTree
   /// @brief The maximum size of payloads.
   static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
 
-  /// @brief The expected size of records.
-  static constexpr uint32_t kRecSize = (sizeof(Key) + kMaxPaySize + kWordSize);
+  /// @brief The expected length of records in leaf nodes for bulkloading.
+  static constexpr size_t kExpLeafRecLen = sizeof(Key) + sizeof(Payload) + component::kMetaSize;
+
+  /// @brief The expected length of records in inner nodes for bulkloading.
+  static constexpr size_t kExpInnerRecLen =
+      sizeof(Key) + component::kPtrSize + component::kMetaSize;
 
   /*##########################################################################*
    * Internal classes
@@ -1089,7 +1093,8 @@ class BTree
     auto nodes = ConstructSingleLevel<Entry>(iter, n, level++, leaf_fill, owner, has_prev);
     while (true) {
       n = nodes.size();
-      if (n < 2UL * (page_size_ / kRecSize)) break;
+      // the upper levels are constructed with the other partial trees
+      if (EstimateNodeNum<NodeEntry>(n, inner_fill) <= 2) break;
       nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++, inner_fill, owner);
     }
     return {level, std::move(nodes), std::move(owner)};
@@ -1174,19 +1179,50 @@ class BTree
       level = std::max(level, p_level);
     }
 
-    std::vector<NodeEntry> nodes{};
-    nodes.reserve(2UL * (page_size_ / kRecSize) * trees.size());
-    NodeHeader* prev_node = nullptr;
+    size_t node_num = 0;
     for (auto& [p_level, p_nodes, p_owner] : trees) {
       for (auto cur = p_level; cur < level; ++cur) {
         p_nodes = ConstructSingleLevel<NodeEntry>(  //
             p_nodes.cbegin(), p_nodes.size(), cur, inner_fill, owner);
       }
+      node_num += p_nodes.size();
+    }
+
+    std::vector<NodeEntry> nodes{};
+    nodes.reserve(node_num);
+    NodeHeader* prev_node = nullptr;
+    for (const auto& [p_level, p_nodes, p_owner] : trees) {
       nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
       NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
       prev_node = std::get<1>(p_nodes.back());
     }
     return {level, std::move(nodes), std::move(owner)};
+  }
+
+  /**
+   * @brief Estimate the number of nodes constructed from given entries.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param n The number of entries.
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @return The estimated number of nodes.
+   * @note The estimation is exact for fixed-length keys/payloads, and it
+   * assumes `sizeof(Key)` and `sizeof(Payload)` for variable-length ones.
+   */
+  template <class Entry>
+  [[nodiscard]]
+  constexpr auto
+  EstimateNodeNum(  //
+      const size_t n,
+      const double fill_factor) const noexcept  //
+      -> size_t
+  {
+    constexpr auto kRecLen = std::is_same_v<Entry, NodeEntry> ? kExpInnerRecLen : kExpLeafRecLen;
+    const auto capacity =
+        static_cast<double>(component::GetBulkCapacity<Key>(page_size_)) * fill_factor;
+    const auto rec_num =
+        std::max<size_t>(static_cast<size_t>(capacity) / kRecLen, component::kMinBulkRecNum);
+    return (n + rec_num - 1) / rec_num;
   }
 
   /**
@@ -1216,8 +1252,11 @@ class BTree
       const bool has_prev = false)  //
       -> std::vector<NodeEntry>
   {
+    const auto node_num = EstimateNodeNum<Entry>(n, fill_factor);
     std::vector<NodeEntry> nodes{};
-    nodes.reserve((n / (page_size_ / kRecSize)) + 1);
+    nodes.reserve(node_num);
+    owner.nodes.reserve(owner.nodes.size() + node_num);
+
     const auto iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
       auto*& slot = owner.nodes.emplace_back();

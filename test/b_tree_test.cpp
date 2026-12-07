@@ -38,7 +38,6 @@
 #include <gtest/gtest.h>
 
 // our libraries
-#include <dbgroup/constants.hpp>
 #include <dbgroup/index/bulkload.hpp>
 #include <dbgroup/index/utility.hpp>  // IWYU pragma: keep (specializes IsVarLenData)
 #include <dbgroup/lock/omcs_lock.hpp>
@@ -878,13 +877,17 @@ TEST(BTreeBulkloadTest, ZeroEntriesPerThreadThrowsException)
 
 TEST(BTreeBulkloadTest, PartialTreesWithDifferentHeightsAreMerged)
 {
-  // compute the number of entries for a partial tree with only leaf nodes
-  constexpr size_t kRecUsage = 2 * kLen + kWordSize;
+  // compute the number of entries for a partial tree with only leaf nodes,
+  // which stops before its next level has more than two inner nodes
   constexpr auto kRecPerLeaf =  // NOLINTNEXTLINE(bugprone-narrowing-conversions)
       static_cast<uint32_t>(component::GetBulkCapacity<uint64_t>(kSmallPageSize)
                             * kDefaultLeafFillFactor)
       / kFixRecUsage;
-  constexpr size_t kMaxLeafNum = 2 * (kSmallPageSize / kRecUsage) - 1;
+  constexpr auto kRecPerInner =  // NOLINTNEXTLINE(bugprone-narrowing-conversions)
+      static_cast<uint32_t>(component::GetBulkCapacity<uint64_t>(kSmallPageSize)
+                            * kDefaultInnerFillFactor)
+      / kFixRecUsage;  // an inner record also has a key, a pointer, and metadata
+  constexpr size_t kMaxLeafNum = 2 * kRecPerInner;
   constexpr size_t kLowRecNum = kMaxLeafNum * kRecPerLeaf;
 
   // the second partition has one more leaf, which requires an inner level
