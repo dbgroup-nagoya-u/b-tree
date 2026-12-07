@@ -41,7 +41,7 @@ readability-*,
 -readability-redundant-member-init,
 performance-*,'
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*include/.*'
+HeaderFilterRegex: '.*/include/dbgroup/index/b_tree/.*'
 FormatStyle:     none
 CheckOptions:
   - key:             readability-identifier-naming.ClassCase
