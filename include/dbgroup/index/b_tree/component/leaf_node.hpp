@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
-#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -58,7 +57,6 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    *##########################################################################*/
 
   using Header = NodeHeader<Key, Comp, Lock>;
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
 
   // header members used in this class
   using Header::GetKey;
@@ -298,7 +296,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   template <bool kForward>
   void
   SearchEndPosition(  //
-      const ScanKey& end_key,
+      const ScanKey<Key>& end_key,
       bool& is_end,
       int32_t& end_pos) const noexcept
   {

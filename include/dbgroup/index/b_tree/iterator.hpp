@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
-#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -76,7 +75,6 @@ class Iterator
 
   using KeyWOPtr = std::remove_pointer_t<Key>;
   using PayWOPtr = WOPtr<Payload>;
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
   using GCGuard = ::dbgroup::thread::EpochGuard;
   using OptGuard = typename Lock::OptGuard;
   using NodeHeader = component::NodeHeader<Key, Comp, Lock>;
@@ -105,8 +103,8 @@ class Iterator
    * @param gc_grd A guard for protecting nodes from GC.
    */
   Iterator(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key,
+      const ScanKey<Key>& begin_key,
+      const ScanKey<Key>& end_key,
       const std::atomic<NodeHeader*>* root,
       void* const page,
       GCGuard&& gc_grd)
@@ -310,8 +308,8 @@ class Iterator
    */
   [[nodiscard]]
   auto
-  SearchBeginNode(               //
-      const ScanKey& begin_key)  //
+  SearchBeginNode(                    //
+      const ScanKey<Key>& begin_key)  //
       -> int32_t
   {
     std::vector<NodeHeader*> stack{};
@@ -343,8 +341,8 @@ class Iterator
    */
   [[nodiscard]]
   auto
-  SearchEndNode(               //
-      const ScanKey& end_key)  //
+  SearchEndNode(                    //
+      const ScanKey<Key>& end_key)  //
       -> int32_t
   {
     stack_.reserve(kInitialHeight);
@@ -636,7 +634,7 @@ class Iterator
   const std::atomic<NodeHeader*>* root_{};
 
   /// @brief The end key given from a user.
-  ScanKey end_key_{};
+  ScanKey<Key> end_key_{};
 
   /// @brief The guard instance for preventing GC from reclaiming nodes.
   GCGuard gc_grd_{};
