@@ -130,9 +130,9 @@ class NodeHeader
     tmp->offset_ = page_size_ - kMaxKeySize;
 
     // copy split-left records to a temporary region
-    const double sep_ratio = l_node->leftmost_ && sib_node_     ? 0.25  // NOLINTBEGIN
+    const double sep_ratio = l_node->leftmost_ && sib_node_     ? 0.25
                              : !l_node->leftmost_ && !sib_node_ ? 0.75
-                                                                : 0.5;  // NOLINTEND
+                                                                : 0.5;
     const uint32_t sep_size = (l_node->usage_ - l_node->hk_len_) * sep_ratio;
     int32_t pos = 0;
     tmp->CopyLowRecord(l_node, pos);

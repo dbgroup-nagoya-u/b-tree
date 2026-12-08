@@ -879,11 +879,11 @@ TEST(BTreeBulkloadTest, PartialTreesWithDifferentHeightsAreMerged)
 {
   // compute the number of entries for a partial tree with only leaf nodes,
   // which stops before its next level has more than two inner nodes
-  constexpr auto kRecPerLeaf =  // NOLINTNEXTLINE(bugprone-narrowing-conversions)
+  constexpr auto kRecPerLeaf =
       static_cast<uint32_t>(component::GetBulkCapacity<uint64_t>(kSmallPageSize)
                             * kDefaultLeafFillFactor)
       / kFixRecUsage;
-  constexpr auto kRecPerInner =  // NOLINTNEXTLINE(bugprone-narrowing-conversions)
+  constexpr auto kRecPerInner =
       static_cast<uint32_t>(component::GetBulkCapacity<uint64_t>(kSmallPageSize)
                             * kDefaultInnerFillFactor)
       / kFixRecUsage;  // an inner record also has a key, a pointer, and metadata
