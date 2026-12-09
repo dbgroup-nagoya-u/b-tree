@@ -1,8 +1,8 @@
-# B<sup>+</sup>-trees
+# B<sup>+</sup>-Trees
 
 [![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_24.yaml) [![Ubuntu 22.04](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/ubuntu_22.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/b-tree/actions/workflows/mac.yaml)
 
-This repository contains open source implementations of B<sup>+</sup>-trees for research use. The purpose of this implementation is to reproduce B<sup>+</sup>-trees and measure its performance.
+This repository contains open source implementations of a B<sup>+</sup>-tree [^1] [^2] for research use. The purpose of this implementation is to reproduce a B<sup>+</sup>-tree and measure its performance.
 
 - [Build](#build)
     - [Prerequisites](#prerequisites)
@@ -90,6 +90,8 @@ auto tree = BTree_t::Builder{}
                 .Build();  // std::unique_ptr<BTree_t>
 ```
 
+`BTreeFixLen::Builder` provides the same setters, and its `Build` returns `std::unique_ptr<BTreeFixLen>`.
+
 - `SetPageSize`: The page size for each node (default: `4096`). This must be a power of two in [512, 65536] and large enough to store records of the maximum size.
 - `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
 - `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
@@ -105,6 +107,10 @@ We provide the same read/write APIs for the implemented indexes. See [here](http
 
 ## Acknowledgments
 
-This work is based on results from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO), and it was supported partially by KAKENHI (JP20K19804, JP21H03555, and JP22H03594).
+This work is based on results from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO), and it was supported partially by KAKENHI (JP20K19804, JP21H03555, JP22H03594, and JP25K21206).
 
 We used Claude, a generative AI model developed by Anthropic, to assist with development tasks such as debugging.
+
+<!-- cSpell:disable -->
+[^1]: [P. L. Lehman and S. B. Yao, "Efficient locking for concurrent operations on B-trees," ACM TODS, vol. 6, no. 4, pp. 650–670, 1981.](https://doi.org/10.1145/319628.319663)
+[^2]: [I. Jaluta, S. Sippu, and E. Soisalon-Soininen, "Concurrency control and recovery for balanced B-link trees," VLDB J., vol. 14, no. 2, pp. 257–277, 2005.](https://doi.org/10.1007/s00778-004-0140-6)

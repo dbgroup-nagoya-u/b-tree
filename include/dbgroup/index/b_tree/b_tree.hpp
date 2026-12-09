@@ -21,14 +21,15 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <future>
+#include <iterator>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -36,19 +37,20 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/index/bulkload.hpp>
 #include <dbgroup/index/fix_len_wrapper.hpp>
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/omcs_lock.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
-#include <dbgroup/memory/utility.hpp>
-#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
 #include "dbgroup/index/b_tree/component/inner_node.hpp"
 #include "dbgroup/index/b_tree/component/leaf_node.hpp"
 #include "dbgroup/index/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/component/traversal.hpp"
+#include "dbgroup/index/b_tree/iterator.hpp"
 #include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree
@@ -80,11 +82,7 @@ class BTree
    *##########################################################################*/
 
   using KeyWOPtr = std::remove_pointer_t<Key>;
-  using PayWOPtr = WOPtr<Payload>;
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
 
-  using GCGuard = dbgroup::thread::EpochGuard;
-  using OptGuard = typename Lock::OptGuard;
   using SIXGuard = typename Lock::SIXGuard;
   using XGuard = typename Lock::XGuard;
 
@@ -116,18 +114,25 @@ class BTree
    * @brief A class for iterating through scan results.
    *
    * @tparam kForward A flag for indicating forward or backward order.
-   * @note The APIs of this class are not thread-safe.
+   * @note See `::dbgroup::index::b_tree::Iterator` for details.
    */
   template <bool kForward = true>
-  class Iterator;
+  using Iterator = ::dbgroup::index::b_tree::Iterator<Key, Payload, Comp, Lock, kForward>;
 
   /**
    * @brief A class for constructing B+trees with given parameters.
    *
    * If a garbage collector is given, the built B+tree shares it, and so the
    * parameters of garbage collection are ignored.
+   *
+   * @tparam T A class to be constructed (this class or a class whose
+   * constructors receive the same arguments, such as `BTreeFixLen`).
    */
-  class Builder;
+  template <class T>
+  class BuilderFor;
+
+  /// @brief A class for constructing B+trees with given parameters.
+  using Builder = BuilderFor<BTree>;
 
   /*##########################################################################*
    * Public constructors and assignment operators
@@ -229,13 +234,13 @@ class BTree
       PayloadBuf* const out)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       const auto [found, deleted, pos] = node->CheckUniqueness(key);
       const auto exist = found && !deleted;
@@ -254,42 +259,21 @@ class BTree
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in forward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
    */
+  [[nodiscard]]
   auto
   Scan(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)
+      const ScanKey<Key>& begin_key = std::nullopt,
+      const ScanKey<Key>& end_key = std::nullopt)  //
+      -> Iterator<true>
   {
-    VerifyScanKeys(begin_key, end_key);
-    LeafNode* node;
-    int32_t begin_pos;
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-
-    std::vector<NodeHeader*> stack{};
-    stack.reserve(kInitialHeight);
-    auto* const tmp_page = AllocPage();
-    if (begin_key) {
-      const auto& [key, _, closed] = *begin_key;
-      while (true) {
-        auto [tmp_node, grd] = SearchNode(stack, key);
-        std::memcpy(tmp_page, tmp_node, page_size_);
-        if (grd.VerifyVersion(kNoMask)) break;
-        stack.emplace_back(tmp_node);
-      }
-      node = static_cast<LeafNode*>(tmp_page);
-      const auto [found, deleted, pos] = node->CheckUniqueness(key);
-      begin_pos = pos + static_cast<int32_t>(found && !closed);
-    } else {
-      auto [tmp_node, grd] = SearchLeftmostLeaf(stack);
-      do {
-        std::memcpy(tmp_page, tmp_node, page_size_);
-      } while (!grd.VerifyVersion(kNoMask));
-      node = static_cast<LeafNode*>(tmp_page);
-      begin_pos = 0;
-    }
-
-    constexpr bool kForward = true;
-    return Iterator<kForward>{this, node, begin_pos, end_key, std::move(gc_grd)};
+    return Iterator<true>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
   }
 
   /**
@@ -299,45 +283,21 @@ class BTree
    * @param end_key A pair of an end key and its openness (true=closed).
    * @return An iterator for accessing the records in backward order.
    * @throws std::invalid_argument if the length of a given key is invalid.
+   * @note The iterator holds a guard for GC, so it must be destroyed before
+   * this index (long-lived iterators delay the release of garbage). Since GC
+   * guards cannot be nested, a thread holding the iterator must not call the
+   * other APIs.
    */
+  [[nodiscard]]
   auto
   ScanBackward(  //
-      const ScanKey& begin_key = std::nullopt,
-      const ScanKey& end_key = std::nullopt)
+      const ScanKey<Key>& begin_key = std::nullopt,
+      const ScanKey<Key>& end_key = std::nullopt)  //
+      -> Iterator<false>
   {
-    VerifyScanKeys(begin_key, end_key);
-    LeafNode* node;
-    int32_t begin_pos;
+    VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-
-    std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack{};
-    stack.reserve(kInitialHeight);
-    auto* const tmp_page = AllocPage();
-    if (end_key) {
-      const auto& [key, _, closed] = *end_key;
-      while (true) {
-        SearchNodeBackward(stack, key, !closed);
-        auto& [tmp_node, _, grd] = stack.back();
-        std::memcpy(tmp_page, tmp_node, page_size_);
-        if (grd.VerifyVersion(kNoMask)) break;
-      }
-      node = static_cast<LeafNode*>(tmp_page);
-      const auto [found, deleted, pos] = node->CheckUniqueness(key);
-      begin_pos = pos - static_cast<int32_t>(!found || deleted || !closed);
-    } else {
-      while (true) {
-        SearchRightmostLeaf(stack);
-        auto& [tmp_node, _, grd] = stack.back();
-        std::memcpy(tmp_page, tmp_node, page_size_);
-        if (grd.VerifyVersion(kNoMask)) break;
-      }
-      node = static_cast<LeafNode*>(tmp_page);
-      begin_pos = node->RecNum() - 1;
-    }
-
-    constexpr bool kBackward = false;
-    return Iterator<kBackward>{
-        this, node, begin_pos, begin_key, std::move(gc_grd), std::move(stack)};
+    return Iterator<false>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
   }
 
   /*##########################################################################*
@@ -391,14 +351,14 @@ class BTree
       Merger<Payload, Payload> merger = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
@@ -440,14 +400,14 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (found && !deleted) {
@@ -499,14 +459,14 @@ class BTree
     static_assert(                                               //
         std::is_same_v<T, Payload> || std::is_same_v<T, Delta>,  //
         "The update API requires the pre-defined Payload or Delta types.");
-    VerifyKeyLength(key_len);
-    VerifyPayloadLength<T>(pay_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+    VerifyPayloadLength<T, kMaxVarPaySize>(pay_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
@@ -542,13 +502,13 @@ class BTree
       PayloadBuf* const old = nullptr)  //
       -> bool
   {
-    VerifyKeyLength(key_len);
+    VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
     const auto gc_grd = gc_->CreateEpochGuard();
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
       auto* const node = static_cast<LeafNode*>(tmp_node);
       auto [found, deleted, pos] = node->CheckUniqueness(key);
       if (!found || deleted) {
@@ -577,16 +537,20 @@ class BTree
    * @brief Bulkload specified key/payload pairs.
    *
    * This function loads the given entries into this index. Keys in the entries
-   * must be unique and sorted in ascending order.
+   * must be unique and sorted in ascending order. This function uses only the
+   * threads needed to assign at most `entries_per_thread` entries to each
+   * thread.
    *
    * @tparam Entry A container of a key/payload pair.
    * @param entries All entries for bulkload.
-   * @param thread_num The number of threads used for bulkload.
+   * @param thread_num The maximum number of threads used for bulkload.
    * @param leaf_fill The ratio of records to the capacity of leaf nodes.
    * @param inner_fill The ratio of records to the capacity of inner nodes.
-   * @throws std::invalid_argument if the fill factors are invalid, or the
-   * entries have invalid key/payload lengths or are not sorted without
-   * duplicates.
+   * @param entries_per_thread The maximum number of entries assigned to each
+   * thread.
+   * @throws std::invalid_argument if the fill factors are invalid,
+   * `entries_per_thread` is zero, or the entries have invalid key/payload
+   * lengths or are not sorted without duplicates.
    * @throws std::logic_error if this index is not empty.
    * @note This function must not be called concurrently with other APIs. For
    * variable-length payloads, each entry must be a tuple of a key, a payload,
@@ -603,22 +567,25 @@ class BTree
       const std::vector<Entry>& entries,
       const size_t thread_num = 1,
       const double leaf_fill = kDefaultLeafFillFactor,
-      const double inner_fill = kDefaultInnerFillFactor)
+      const double inner_fill = kDefaultInnerFillFactor,
+      const size_t entries_per_thread = bulkload::kDefaultEntriesPerThread)
   {
     static_assert(  //
         !IsVarLenData<Payload>() || std::tuple_size_v<Entry> == 4,
         "Bulkload entries for variable-length payloads must include their lengths.");
     VerifyFillFactor(leaf_fill);
     VerifyFillFactor(inner_fill);
+    bulkload::VerifyEntriesPerThread(entries_per_thread);
     if (entries.empty()) return;
     VerifyEmptiness();
 
     // construct nodes owned by `owner` until they are linked to this tree
     const auto rec_num = entries.size();
+    const auto th_num = bulkload::GetThreadNum(rec_num, thread_num, entries_per_thread);
     auto [level, nodes, owner] =
-        (thread_num <= 1 || rec_num < thread_num)
+        (th_num <= 1)
             ? BulkloadWithSingleThread<Entry>(entries.cbegin(), rec_num, leaf_fill, inner_fill)
-            : BulkloadWithMultiThreads<Entry>(entries, thread_num, leaf_fill, inner_fill);
+            : BulkloadWithMultiThreads<Entry>(entries, th_num, leaf_fill, inner_fill);
 
     // create upper layers until a root node is created
     while (nodes.size() > 1) {
@@ -637,6 +604,8 @@ class BTree
   /**
    * @retval 1st: The actual usage of this index.
    * @retval 2nd: The allocated memory amount for this index.
+   * @note This function is not thread-safe. Call it only when no other
+   * threads access this index.
    */
   [[nodiscard]]
   auto
@@ -657,6 +626,8 @@ class BTree
    * @return The memory usage of each level.
    * @retval 1st: The actual usage of this index.
    * @retval 2nd: The allocated memory amount for this index.
+   * @note This function is not thread-safe. Call it only when no other
+   * threads access this index.
    */
   [[nodiscard]]
   auto
@@ -682,331 +653,27 @@ class BTree
    * Public type definitions
    *##########################################################################*/
 
-  template <bool kForward>
-  class Iterator
+  template <class T>
+  class BuilderFor
   {
    public:
     /*########################################################################*
      * Public constructors and assignment operators
      *########################################################################*/
 
-    constexpr Iterator() = default;
+    BuilderFor() = default;
 
-    /**
-     * @brief Construct a new iterator object.
-     *
-     * @param index A source index structure.
-     * @param node The current scanning node.
-     * @param begin_pos The begin position for scanning.
-     * @param end_key The end key given from a user.
-     * @param gc_grd The guard instance for preventing GC from reclaiming nodes.
-     * @param stack A stack of traversed nodes.
-     */
-    Iterator(  //
-        BTree* const index,
-        LeafNode* const node,
-        const int32_t begin_pos,
-        const ScanKey& end_key,
-        GCGuard gc_grd,
-        std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack = {})
-        : node_{node}
-        , pos_{begin_pos}
-        , index_{index}
-        , end_key_{end_key}
-        , gc_grd_{std::move(gc_grd)}
-        , stack_{std::move(stack)}
-    {
-      node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
-      FetchRecord();
-    }
+    BuilderFor(const BuilderFor&) = default;
+    BuilderFor(BuilderFor&&) noexcept = default;
 
-    Iterator(  //
-        Iterator&& obj) noexcept
-        : node_{std::exchange(obj.node_, nullptr)}
-        , pos_{obj.pos_}
-        , end_pos_{obj.end_pos_}
-        , is_end_{obj.is_end_}
-        , key_len_{obj.key_len_}
-        , pay_len_{obj.pay_len_}
-        , index_{obj.index_}
-        , end_key_{obj.end_key_}
-        , gc_grd_{std::move(obj.gc_grd_)}
-        , stack_{std::move(obj.stack_)}
-    {
-      std::memcpy(key_, obj.key_, kMaxKeySize);
-      std::memcpy(payload_, obj.payload_, kMaxPaySize);
-    }
-
-    auto
-    operator=(                    //
-        Iterator&& rhs) noexcept  //
-        -> Iterator&
-    {
-      if (this == &rhs) return *this;
-
-      if (index_ && node_) {  // release the current node before taking over
-        index_->FreePage(node_);
-      }
-      node_ = std::exchange(rhs.node_, nullptr);
-      pos_ = rhs.pos_;
-      end_pos_ = rhs.end_pos_;
-      is_end_ = rhs.is_end_;
-      key_len_ = rhs.key_len_;
-      pay_len_ = rhs.pay_len_;
-      index_ = rhs.index_;
-      end_key_ = rhs.end_key_;
-      gc_grd_ = std::move(rhs.gc_grd_);
-      stack_ = std::move(rhs.stack_);
-      std::memcpy(key_, rhs.key_, kMaxKeySize);
-      std::memcpy(payload_, rhs.payload_, kMaxPaySize);
-      return *this;
-    }
-
-    // forbid copying
-    Iterator(const Iterator&) = delete;
-    auto operator=(const Iterator&) -> Iterator& = delete;
+    auto operator=(const BuilderFor&) -> BuilderFor& = default;
+    auto operator=(BuilderFor&&) noexcept -> BuilderFor& = default;
 
     /*########################################################################*
      * Public destructors
      *########################################################################*/
 
-    ~Iterator()
-    {
-      if (index_ && node_) {
-        index_->FreePage(node_);
-      }
-    }
-
-    /*########################################################################*
-     * Public operators for iterators
-     *########################################################################*/
-
-    /**
-     * @retval true if this iterator indicates a live record.
-     * @retval false otherwise.
-     */
-    [[nodiscard]]
-    constexpr explicit
-    operator bool() const noexcept
-    {
-      return node_;
-    }
-
-    /**
-     * @retval 1st: A key indicated by the iterator.
-     * @retval 2nd: A payload indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    operator*() const noexcept  //
-        -> std::pair<ReadOnly<Key>, ReadOnly<Payload>>
-    {
-      return {GetKey(), GetPayload()};
-    }
-
-    /**
-     * @brief Forward the iterator.
-     *
-     */
-    void
-    operator++()
-    {
-      if constexpr (kForward) {
-        ++pos_;
-      } else {
-        --pos_;
-      }
-      FetchRecord();
-    }
-
-    /*########################################################################*
-     * Public APIs
-     *########################################################################*/
-
-    /**
-     * @return A key indicated by the iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetKey() const noexcept  //
-        -> ReadOnly<Key>
-    {
-      const auto* const addr = std::bit_cast<const void*>(&key_[0]);
-      if constexpr (IsVarLenData<Key>()) {
-        return std::bit_cast<ReadOnly<Key>>(addr);
-      } else {
-        return *std::bit_cast<const Key*>(addr);
-      }
-    }
-
-    /**
-     * @return A payload indicated by the iterator.
-     * @note For variable-length payloads, this function returns the pointer to
-     * an internal buffer, which is invalidated by forwarding or destructing
-     * this iterator.
-     */
-    [[nodiscard]]
-    auto
-    GetPayload() const noexcept  //
-        -> ReadOnly<Payload>
-    {
-      const auto* const addr = std::bit_cast<const void*>(&payload_[0]);
-      if constexpr (IsVarLenData<Payload>()) {
-        return std::bit_cast<ReadOnly<Payload>>(addr);
-      } else {
-        return *std::bit_cast<const Payload*>(addr);
-      }
-    }
-
-    /**
-     * @return The length of a key indicated by the iterator.
-     */
-    [[nodiscard]]
-    constexpr auto
-    GetKeyLength() const noexcept  //
-        -> size_t
-    {
-      return key_len_;
-    }
-
-    /**
-     * @return The length of a payload indicated by the iterator.
-     */
-    [[nodiscard]]
-    constexpr auto
-    GetPayloadLength() const noexcept  //
-        -> size_t
-    {
-      return pay_len_;
-    }
-
-   private:
-    /*########################################################################*
-     * Internal constants
-     *########################################################################*/
-
-    /// @brief The maximum size of keys.
-    static constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
-
-    /// @brief The maximum size of payloads.
-    static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
-
-    /*########################################################################*
-     * Internal utilities
-     *########################################################################*/
-
-    /**
-     * @brief Fetch the record of the current position from a node.
-     *
-     * @note This function only reads records in the current node, and moves
-     * to a sibling node via `MoveToSiblingNode` (a slow path) if needed.
-     */
-    void
-    FetchRecord()
-    {
-      do {
-        if constexpr (kForward) {
-          for (; pos_ < end_pos_; ++pos_) {
-            if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-          }
-        } else {
-          for (; pos_ >= end_pos_; --pos_) {
-            if (node_->CopyRecordTo(pos_, key_, key_len_, payload_, pay_len_)) return;
-          }
-        }
-      } while (MoveToSiblingNode());
-    }
-
-    /**
-     * @brief Move to the next (or previous) node for scanning.
-     *
-     * @retval true if this iterator moves to a sibling node.
-     * @retval false if this iterator reaches the end of the scan range.
-     * @note This function is not inlined so that `FetchRecord` keeps only the
-     * hot path for reading records in the current node.
-     */
-    [[gnu::noinline]]
-    auto
-    MoveToSiblingNode()  //
-        -> bool
-    {
-      if (is_end_) {
-        index_->FreePage(node_);
-        node_ = nullptr;
-        return false;
-      }
-
-      if constexpr (kForward) {
-        pos_ = index_->SiblingScan(node_);
-      } else {
-        pos_ = index_->SiblingScanReverse(node_, stack_);
-      }
-      node_->template SearchEndPosition<kForward>(end_key_, is_end_, end_pos_);
-      return true;
-    }
-
-    /*########################################################################*
-     * Internal member variables
-     *########################################################################*/
-
-    /// @brief The current scanning node.
-    LeafNode* node_{};
-
-    /// @brief The position of the current record.
-    int32_t pos_{};
-
-    /// @brief The end position of records in the node.
-    int32_t end_pos_{};
-
-    /// @brief A flag for indicating a current node is rightmost in scan-range.
-    bool is_end_{};
-
-    /// @brief The key of the current record.
-    alignas(alignof(KeyWOPtr)) std::byte key_[kMaxKeySize]{};
-
-    /// @brief The payload of the current record.
-    alignas(alignof(PayWOPtr)) std::byte payload_[kMaxPaySize]{};
-
-    /// @brief The length of the current key.
-    uint32_t key_len_{};
-
-    /// @brief The length of the current payload.
-    uint32_t pay_len_{};
-
-    /// @brief A source index structure.
-    const BTree* index_{};
-
-    /// @brief The end key given from a user.
-    ScanKey end_key_{};
-
-    /// @brief The guard instance for preventing GC from reclaiming nodes.
-    GCGuard gc_grd_{};
-
-    /// @brief A stack of traversed nodes.
-    /// @note This field is only used for backward scan.
-    std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>> stack_{};
-  };
-
-  class Builder
-  {
-   public:
-    /*########################################################################*
-     * Public constructors and assignment operators
-     *########################################################################*/
-
-    Builder() = default;
-
-    Builder(const Builder&) = default;
-    Builder(Builder&&) noexcept = default;
-
-    auto operator=(const Builder&) -> Builder& = default;
-    auto operator=(Builder&&) noexcept -> Builder& = default;
-
-    /*########################################################################*
-     * Public destructors
-     *########################################################################*/
-
-    ~Builder() = default;
+    ~BuilderFor() = default;
 
     /*########################################################################*
      * Public utilities
@@ -1023,12 +690,12 @@ class BTree
     [[nodiscard]]
     auto
     Build() const  //
-        -> std::unique_ptr<BTree>
+        -> std::unique_ptr<T>
     {
       if (gc_) {
-        return std::make_unique<BTree>(gc_, page_size_, min_node_size_, max_merged_size_);
+        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_);
       }
-      return std::make_unique<BTree>(  //
+      return std::make_unique<T>(  //
           page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_);
     }
 
@@ -1043,7 +710,7 @@ class BTree
     auto
     SetPageSize(                          //
         const size_t page_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       page_size_ = page_size;
       return *this;
@@ -1057,7 +724,7 @@ class BTree
     auto
     SetGCInterval(                             //
         const size_t gc_interval_ms) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_interval_ = gc_interval_ms;
       return *this;
@@ -1071,7 +738,7 @@ class BTree
     auto
     SetGCThreadNum(                           //
         const size_t gc_thread_num) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_thread_num_ = gc_thread_num;
       return *this;
@@ -1084,7 +751,7 @@ class BTree
     auto
     SetMinNodeSize(                           //
         const size_t min_node_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       min_node_size_ = min_node_size;
       return *this;
@@ -1097,7 +764,7 @@ class BTree
     auto
     SetMaxMergedSize(                           //
         const size_t max_merged_size) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       max_merged_size_ = max_merged_size;
       return *this;
@@ -1112,7 +779,7 @@ class BTree
     auto
     SetGC(                                //
         std::shared_ptr<GC> gc) noexcept  //
-        -> Builder&
+        -> BuilderFor&
     {
       gc_ = std::move(gc);
       return *this;
@@ -1150,13 +817,20 @@ class BTree
    *##########################################################################*/
 
   /// @brief The initial capacity of a node stack.
-  static constexpr uint32_t kInitialHeight = 8;
+  static constexpr uint32_t kInitialHeight = component::kInitialHeight;
+
+  /// @brief The maximum size of keys.
+  static constexpr uint32_t kMaxKeySize = MaxSize<Key, kMaxVarKeySize>();
 
   /// @brief The maximum size of payloads.
-  static constexpr uint32_t kMaxPaySize = component::MaxPaySize<Payload>();
+  static constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
-  /// @brief The expected size of records.
-  static constexpr uint32_t kRecSize = (sizeof(Key) + kMaxPaySize + kWordSize);
+  /// @brief The expected length of records in leaf nodes for bulkloading.
+  static constexpr size_t kExpLeafRecLen = sizeof(Key) + sizeof(Payload) + component::kMetaSize;
+
+  /// @brief The expected length of records in inner nodes for bulkloading.
+  static constexpr size_t kExpInnerRecLen =
+      sizeof(Key) + component::kPtrSize + component::kMetaSize;
 
   /*##########################################################################*
    * Internal classes
@@ -1253,274 +927,15 @@ class BTree
   }
 
   /**
-   * @brief Search a node that may have a target key.
-   *
-   * @param[in,out] stack A stack of traversed nodes.
-   * @param[in] key A search key.
-   * @param[in] level The bottom level of search space.
-   * @retval 1st: A node if the appropriate target is found.
-   * @retval 1st: `nullptr` otherwise.
-   * @retval 2nd: The lock guard of a found node.
-   * @note `nullptr` is returned only when the stack is empty; the root has been
-   * removed by a concurrent merge.
-   */
-  [[nodiscard]]
-  auto
-  SearchNode(  //
-      std::vector<NodeHeader*>& stack,
-      const Key& key,
-      const uint32_t level = 0) const  //
-      -> std::pair<NodeHeader*, OptGuard>
-  {
-    NodeHeader* node;
-    while (true) {
-      if (stack.empty()) {
-        node = root_.load(kAcquire);
-        if (node->Level() < level) return {nullptr, OptGuard{}};
-      } else {
-        node = stack.back();
-        stack.pop_back();
-      }
-      while (true) {
-        NodeHeader* child{};
-        auto grd = node->GetGuard();
-        while (true) {
-          if (!SearchHorizontally(node, grd, key)) goto out;
-          if (node->Level() == level) return {node, std::move(grd)};
-
-          child = static_cast<InnerNode*>(node)->SearchChild(key);
-          if (grd.VerifyVersion(kInsDelMask)) break;
-        }
-        stack.emplace_back(std::exchange(node, child));
-      }
-    out:;  // the current node has been removed or too old, so retry
-    }
-  }
-
-  /**
-   * @brief Search a target node horizontally.
-   *
-   * @param[in,out] node A target node.
-   * @param[in,out] grd The guard instance of a target node.
-   * @param[in] key A search key.
-   * @param[in] reverse A flag for searching in reverse order.
-   * @retval true if a container node has been found.
-   * @retval false otherwise.
-   */
-  [[nodiscard]]
-  static auto
-  SearchHorizontally(  //
-      NodeHeader*& node,
-      OptGuard& grd,
-      const Key& key,
-      const bool reverse = false) noexcept  //
-      -> bool
-  {
-    uint32_t i = 0;
-    while (true) {
-      auto* const sib_node = node->GetSibNode();
-      const auto removed = node->Removed();
-      const auto included = node->Include(key, reverse);
-      if (!grd.VerifyVersion(kSMOMask)) continue;
-
-      if (!removed && included) return true;
-      if (!sib_node || i++ > 0) return false;  // the traversed path may be too old
-
-      node = sib_node;
-      grd = node->GetGuard();
-    }
-  }
-
-  /**
-   * @brief Search a node that may have a target key.
-   *
-   * @param[in,out] stack A stack of traversed nodes.
-   * @param[in] key A search key.
-   * @param[in] open A flag for indicating open intervals.
-   * @note A found node is retained in the stack.
-   */
-  void
-  SearchNodeBackward(  //
-      std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>>& stack,
-      const Key& key,
-      const bool open = true) const
-  {
-    NodeHeader* child{};
-    while (true) {
-      if (stack.empty()) {
-        auto* const root = root_.load(kAcquire);
-        stack.emplace_back(root, 0, root->GetGuard());
-      }
-
-      while (true) {
-        auto& [node, pos, grd] = stack.back();
-        while (true) {
-          if (!SearchHorizontally(node, grd, key, open)) goto out;
-          if (node->Level() == 0) return;
-
-          auto* const inner = static_cast<InnerNode*>(node);
-          pos = inner->SearchRecord(key).second - 1;
-          child = inner->GetChild(pos--);
-          if (grd.VerifyVersion(kInsDelMask)) break;
-        }
-        stack.emplace_back(child, 0, child->GetGuard());
-      }
-    out:  // the current node has been removed or too old, so retry
-      stack.pop_back();
-    }
-  }
-
-  /**
-   * @brief Search the leftmost leaf node.
-   *
-   * @param[in,out] stack A stack of traversed nodes.
-   * @retval 1st: The leftmost node.
-   * @retval 2nd: The lock guard of the leftmost node.
-   */
-  [[nodiscard]]
-  auto
-  SearchLeftmostLeaf(                         //
-      std::vector<NodeHeader*>& stack) const  //
-      -> std::pair<LeafNode*, OptGuard>
-  {
-    auto* node = root_.load(kAcquire);
-    while (true) {
-      if (node->Level() == 0) return {static_cast<LeafNode*>(node), node->GetGuard()};
-
-      NodeHeader* child{};
-      auto grd = node->GetGuard();
-      do {
-        child = static_cast<InnerNode*>(node)->GetChild(0);
-      } while (!grd.VerifyVersion(kInsDelMask));
-      stack.emplace_back(std::exchange(node, child));
-    }
-  }
-
-  /**
-   * @brief Search the rightmost leaf node.
-   *
-   * @param[in,out] stack A stack of traversed nodes.
-   */
-  void
-  SearchRightmostLeaf(  //
-      std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>>& stack) const
-  {
-    while (true) {
-      if (stack.empty()) {
-        auto* const root = root_.load(kAcquire);
-        stack.emplace_back(root, 0, root->GetGuard());
-      }
-
-      while (true) {
-        NodeHeader* child{};
-        auto cnt = 0;
-        auto& [node, pos, grd] = stack.back();
-        while (true) {
-          const auto removed = node->Removed();
-          auto* const sib = node->GetSibNode();
-          if (!grd.VerifyVersion(kSMOMask)) continue;
-
-          if (!removed && !sib) {
-            if (node->Level() == 0) return;
-            pos = node->RecNum() - 1;
-            child = static_cast<InnerNode*>(node)->GetChild(pos--);
-            if (grd.VerifyVersion(kInsDelMask)) break;
-            continue;
-          }
-
-          if ((removed && !sib) || (sib && cnt++ > 0)) goto out;
-          node = sib;
-          grd = node->GetGuard();
-        }
-        stack.emplace_back(child, 0, child->GetGuard());
-      }
-    out:  // the current node has been removed or too old, so retry
-      stack.pop_back();
-    }
-  }
-
-  /**
-   * @brief Go to the next node for scanning.
-   *
-   * @param[in,out] node A target node.
-   * @return The begin position for scanning.
-   */
-  [[nodiscard]]
-  auto
-  SiblingScan(                //
-      LeafNode*& node) const  //
-      -> int32_t
-  {
-    OptGuard grd{};
-    NodeHeader* sib_node = node->GetSibNode();
-    const auto key = node->GetHighKey().first;
-
-    std::vector<NodeHeader*> stack{};
-    stack.reserve(kInitialHeight);
-    do {
-      stack.emplace_back(sib_node);
-      std::tie(sib_node, grd) = SearchNode(stack, key);
-      std::memcpy(static_cast<void*>(node), sib_node, page_size_);
-    } while (!grd.VerifyVersion(kNoMask));
-
-    // deleted records are skipped when fetching, so start from the high key
-    const auto pos = node->SearchRecord(key).second;
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
-    }
-    return pos;
-  }
-
-  /**
-   * @brief Go to the previous node for scanning.
-   *
-   * @param[in,out] node A target node.
-   * @param[in,out] stack A stack of traversed nodes.
-   * @return The begin position for scanning.
-   */
-  [[nodiscard]]
-  auto
-  SiblingScanReverse(  //
-      LeafNode*& node,
-      std::vector<std::tuple<NodeHeader*, int32_t, OptGuard>>& stack) const  //
-      -> int32_t
-  {
-    stack.pop_back();
-    while (!stack.empty()) {
-      auto& [node, pos, grd] = stack.back();
-      if (pos >= 0) {
-        auto* const child = static_cast<InnerNode*>(node)->GetChild(pos--);
-        if (grd.VerifyVersion(kInsDelMask)) {
-          stack.emplace_back(child, 0, child->GetGuard());
-        }
-        break;
-      }
-      stack.pop_back();
-    }
-
-    const auto key = node->GetLowKey();
-    while (true) {
-      SearchNodeBackward(stack, key);
-      auto& [tmp_node, _, grd] = stack.back();
-      std::memcpy(static_cast<void*>(node), tmp_node, page_size_);
-      if (grd.VerifyVersion(kNoMask)) break;
-    }
-
-    const auto pos = node->SearchRecord(key).second - 1;
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
-    }
-    return pos;
-  }
-
-  /**
    * @brief Traverse all nodes and perform a given function.
    *
+   * @tparam Func A class of functions that receive a node.
    * @param f A function to be performed to each node.
    */
+  template <class Func>
   void
   TraverseAllNodes(  //
-      std::function<void(NodeHeader*)> f) const
+      const Func& f) const
   {
     std::vector<std::pair<NodeHeader*, uint32_t>> stack{};
     stack.reserve(kInitialHeight);
@@ -1555,9 +970,11 @@ class BTree
       NodeHeader* const l_child,
       SIXGuard l_grd)
   {
+    // keep the separator key in a local buffer until the down link is inserted
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
     Key key;
     uint32_t key_len;
-    auto* const r_child = new (AllocPage()) NodeHeader{l_child, l_grd, key, key_len};
+    auto* const r_child = new (AllocPage()) NodeHeader{l_child, l_grd, key_buf, key, key_len};
 
     const auto level = l_child->Level() + 1;
     while (true) {
@@ -1572,7 +989,7 @@ class BTree
       }
 
       // insert a new down link
-      auto [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
       if (!tmp_node) {  // the parent level has been removed
         std::this_thread::yield();
         continue;  // retry from the root creation with the empty stack
@@ -1590,9 +1007,6 @@ class BTree
 
       Split(stack, node, std::move(six_grd));
       stack.emplace_back(node);
-    }
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
     }
   }
 
@@ -1628,9 +1042,10 @@ class BTree
       return;
     }
 
-    const auto key = l_child->GetHighKey().first;
+    alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
+    const auto key = l_child->GetHighKey(key_buf);
     while (true) {
-      auto [tmp_node, grd] = SearchNode(stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
       if (!tmp_node) break;  // the parent level has been removed
       auto* const node = static_cast<InnerNode*>(tmp_node);
       auto [found, pos] = node->SearchRecord(key);
@@ -1652,9 +1067,6 @@ class BTree
       }
       gc_->AddGarbage(r_child, page_size_);
       break;
-    }
-    if constexpr (IsVarLenData<Key>()) {
-      ::dbgroup::memory::Release<KeyWOPtr>(key);
     }
   }
 
@@ -1696,7 +1108,8 @@ class BTree
     auto nodes = ConstructSingleLevel<Entry>(iter, n, level++, leaf_fill, owner, has_prev);
     while (true) {
       n = nodes.size();
-      if (n < 2UL * (page_size_ / kRecSize)) break;
+      // the upper levels are constructed with the other partial trees
+      if (EstimateNodeNum<NodeEntry>(n, inner_fill) <= 2) break;
       nodes = ConstructSingleLevel<NodeEntry>(nodes.cbegin(), n, level++, inner_fill, owner);
     }
     return {level, std::move(nodes), std::move(owner)};
@@ -1729,24 +1142,28 @@ class BTree
       const double inner_fill)  //
       -> BulkResult
   {
-    // the destructors of futures wait for the running worker threads
-    std::vector<std::future<BulkResult>> futures{};
-    futures.reserve(thread_num);
-    auto iter = entries.cbegin();
+    // divide the entries into partitions whose sizes differ by at most one
     const auto rec_num = entries.size();
+    std::vector<size_t> offsets(thread_num + 1);
     for (size_t i = 0; i < thread_num; ++i) {
-      const size_t n = (rec_num + i) / thread_num;
-      futures.emplace_back(
-          std::async(std::launch::async, [this, iter, n, leaf_fill, inner_fill, has_prev = i > 0] {
-            return BulkloadWithSingleThread<Entry>(iter, n, leaf_fill, inner_fill, has_prev);
-          }));
-      iter += n;
+      offsets[i + 1] = offsets[i] + ((rec_num + i) / thread_num);
     }
+
+    // the partial trees are released with `results` if any task fails
+    std::vector<std::optional<BulkResult>> results(thread_num);
+    bulkload::RunTasksInParallel(thread_num, [&](const size_t id) {
+      const auto begin = offsets[id];
+      results[id].emplace(BulkloadWithSingleThread<Entry>(
+          std::next(entries.cbegin(), static_cast<std::ptrdiff_t>(begin)), offsets[id + 1] - begin,
+          leaf_fill, inner_fill, id > 0));
+    });
 
     std::vector<BulkResult> trees{};
     trees.reserve(thread_num);
-    for (auto& future : futures) {
-      trees.emplace_back(future.get());
+    for (auto& result : results) {
+      // every task has succeeded if `RunTasksInParallel` returns
+      assert(result);
+      trees.emplace_back(std::move(*result));  // NOLINT(bugprone-unchecked-optional-access)
     }
     return MergePartialTrees(std::move(trees), inner_fill);
   }
@@ -1777,19 +1194,50 @@ class BTree
       level = std::max(level, p_level);
     }
 
-    std::vector<NodeEntry> nodes{};
-    nodes.reserve(2UL * (page_size_ / kRecSize) * trees.size());
-    NodeHeader* prev_node = nullptr;
+    size_t node_num = 0;
     for (auto& [p_level, p_nodes, p_owner] : trees) {
       for (auto cur = p_level; cur < level; ++cur) {
         p_nodes = ConstructSingleLevel<NodeEntry>(  //
             p_nodes.cbegin(), p_nodes.size(), cur, inner_fill, owner);
       }
+      node_num += p_nodes.size();
+    }
+
+    std::vector<NodeEntry> nodes{};
+    nodes.reserve(node_num);
+    NodeHeader* prev_node = nullptr;
+    for (const auto& [p_level, p_nodes, p_owner] : trees) {
       nodes.insert(nodes.end(), p_nodes.begin(), p_nodes.end());
       NodeHeader::LinkVerticalBorderNodes(prev_node, std::get<1>(p_nodes.front()));
       prev_node = std::get<1>(p_nodes.back());
     }
     return {level, std::move(nodes), std::move(owner)};
+  }
+
+  /**
+   * @brief Estimate the number of nodes constructed from given entries.
+   *
+   * @tparam Entry A container of a key/payload pair.
+   * @param n The number of entries.
+   * @param fill_factor The ratio of records to the capacity of nodes.
+   * @return The estimated number of nodes.
+   * @note The estimation is exact for fixed-length keys/payloads, and it
+   * assumes `sizeof(Key)` and `sizeof(Payload)` for variable-length ones.
+   */
+  template <class Entry>
+  [[nodiscard]]
+  constexpr auto
+  EstimateNodeNum(  //
+      const size_t n,
+      const double fill_factor) const noexcept  //
+      -> size_t
+  {
+    constexpr auto kRecLen = std::is_same_v<Entry, NodeEntry> ? kExpInnerRecLen : kExpLeafRecLen;
+    const auto capacity =
+        static_cast<double>(component::GetBulkCapacity<Key>(page_size_)) * fill_factor;
+    const auto rec_num =
+        std::max<size_t>(static_cast<size_t>(capacity) / kRecLen, component::kMinBulkRecNum);
+    return (n + rec_num - 1) / rec_num;
   }
 
   /**
@@ -1819,8 +1267,11 @@ class BTree
       const bool has_prev = false)  //
       -> std::vector<NodeEntry>
   {
+    const auto node_num = EstimateNodeNum<Entry>(n, fill_factor);
     std::vector<NodeEntry> nodes{};
-    nodes.reserve((n / (page_size_ / kRecSize)) + 1);
+    nodes.reserve(node_num);
+    owner.nodes.reserve(owner.nodes.size() + node_num);
+
     const auto iter_end = std::next(iter, n);
     for (NodeHeader* prev_node = nullptr; iter < iter_end;) {
       auto*& slot = owner.nodes.emplace_back();
@@ -1871,39 +1322,16 @@ class BTree
       throw std::invalid_argument{"The page size must be 512, 1024, 2048, ..., or 65536."};
     }
 
-    constexpr uint32_t kMaxKeySize = component::MaxKeySize<Key>();
     constexpr uint32_t kMaxRecSize =  // a child pointer is the payload of inner nodes
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
     const auto size = static_cast<uint32_t>(page_size);
-    const uint32_t max_split_size = component::kHeaderSize  // NOLINTBEGIN
-                                    + (size - component::kHeaderSize) * 0.75 + kMaxRecSize * 0.5
-                                    + kMaxKeySize;  // NOLINTEND
+    const uint32_t max_split_size = component::kHeaderSize + (size - component::kHeaderSize) * 0.75
+                                    + kMaxRecSize * 0.5 + kMaxKeySize;
     if (max_split_size > size || kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
       throw std::invalid_argument{"The page size is too small to store records."};
     }
     return size;
-  }
-
-  /**
-   * @brief Verify a shared garbage collector.
-   *
-   * @param gc A garbage collector shared with other indexes.
-   * @return The verified garbage collector.
-   * @throws std::invalid_argument if the garbage collector is `nullptr`.
-   * @note This function is called in the member initializer list so that the
-   * garbage collector is verified before allocating a root node.
-   */
-  [[nodiscard]]
-  static auto
-  VerifyGC(                    //
-      std::shared_ptr<GC> gc)  //
-      -> std::shared_ptr<GC>
-  {
-    if (!gc) [[unlikely]] {
-      throw std::invalid_argument{"The garbage collector must not be nullptr."};
-    }
-    return gc;
   }
 
   /**
@@ -1995,67 +1423,11 @@ class BTree
   VerifyFillFactor(  //
       const double fill_factor) const
   {
-    if (std::isnan(fill_factor) || fill_factor <= 0.0 || fill_factor > 1.0) [[unlikely]] {
-      throw std::invalid_argument{"The fill factor must be in (0, 1]."};
-    }
+    bulkload::VerifyFillFactor(fill_factor);
     const auto capacity = static_cast<double>(component::GetBulkCapacity<Key>(page_size_));
     const auto filled_usage = component::kHeaderSize + (capacity * fill_factor);
     if (filled_usage < static_cast<double>(min_node_size_)) [[unlikely]] {
       throw std::invalid_argument{"The fill factor is too small to avoid merging."};
-    }
-  }
-
-  /**
-   * @brief Check whether a given key length is valid.
-   *
-   * Variable-length keys must have from one to `kMaxVarKeySize` bytes, and
-   * fixed-length keys must have just `sizeof(Key)` bytes.
-   *
-   * @param key_len The length of a target key.
-   * @throws std::invalid_argument if the key length is invalid.
-   */
-  static void
-  VerifyKeyLength(  //
-      const size_t key_len)
-  {
-    component::VerifyKeyLength<Key>(key_len);
-  }
-
-  /**
-   * @brief Check whether a given payload length is valid.
-   *
-   * Variable-length payloads must have at most `kMaxVarPaySize` bytes, and
-   * fixed-length payloads must have just `sizeof(T)` bytes.
-   *
-   * @tparam T A payload class (`Payload` or `Delta`).
-   * @param pay_len The length of a target payload.
-   * @throws std::invalid_argument if the payload length is invalid.
-   */
-  template <class T = Payload>
-  static void
-  VerifyPayloadLength(  //
-      const size_t pay_len)
-  {
-    component::VerifyPayloadLength<T>(pay_len);
-  }
-
-  /**
-   * @brief Check whether given scan keys have valid lengths.
-   *
-   * @param begin_key A begin key of a range scan (if exist).
-   * @param end_key An end key of a range scan (if exist).
-   * @throws std::invalid_argument if the length of a given key is invalid.
-   */
-  static void
-  VerifyScanKeys(  //
-      const ScanKey& begin_key,
-      const ScanKey& end_key)
-  {
-    if (begin_key) {
-      VerifyKeyLength(std::get<1>(*begin_key));
-    }
-    if (end_key) {
-      VerifyKeyLength(std::get<1>(*end_key));
     }
   }
 
@@ -2119,9 +1491,17 @@ class BTreeFixLen : public FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Del
    * Type aliases
    *##########################################################################*/
 
-  using Wrapper = FixLenWrapper<BTree<Key, Payload, Comp, GC, Lock, Delta>>;
+  using Index = BTree<Key, Payload, Comp, GC, Lock, Delta>;
+  using Wrapper = FixLenWrapper<Index>;
 
  public:
+  /*##########################################################################*
+   * Public type declarations
+   *##########################################################################*/
+
+  /// @brief A class for constructing B+trees with given parameters.
+  using Builder = typename Index::template BuilderFor<BTreeFixLen>;
+
   /*##########################################################################*
    * Public constructors and assignment operators
    *##########################################################################*/

@@ -4,6 +4,7 @@ Checks: '
 clang-diagnostic-*,
 bugprone-*,
 -bugprone-easily-swappable-parameters,
+-bugprone-multi-level-implicit-pointer-conversion,
 cert-*,
 cppcoreguidelines-*,
 -cppcoreguidelines-avoid-c-arrays,
@@ -12,6 +13,7 @@ cppcoreguidelines-*,
 -cppcoreguidelines-init-variables,
 -cppcoreguidelines-non-private-member-variables-in-classes,
 -cppcoreguidelines-owning-memory,
+-cppcoreguidelines-pro-bounds-array-to-pointer-decay,
 -cppcoreguidelines-pro-bounds-constant-array-index,
 concurrency-*,
 google-*,
@@ -20,15 +22,18 @@ hicpp-*,
 -hicpp-avoid-c-arrays,
 -hicpp-avoid-goto,
 -hicpp-braces-around-statements,
+-hicpp-no-array-decay,
 llvm-*,
 -llvm-header-guard,
 misc-*,
+-misc-no-recursion,
 -misc-non-private-member-variables-in-classes,
 modernize-*,
 -modernize-avoid-c-arrays,
 -modernize-loop-convert,
 -modernize-use-trailing-return-type,
 readability-*,
+-readability-avoid-nested-conditional-operator,
 -readability-braces-around-statements,
 -readability-function-cognitive-complexity,
 -readability-identifier-length,
@@ -37,7 +42,7 @@ readability-*,
 -readability-redundant-member-init,
 performance-*,'
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*include/.*'
+HeaderFilterRegex: '.*/include/dbgroup/index/b_tree/.*'
 FormatStyle:     none
 CheckOptions:
   - key:             readability-identifier-naming.ClassCase
@@ -66,6 +71,10 @@ CheckOptions:
     value:           lower_case
   - key:             readability-identifier-naming.StaticVariableCase
     value:           lower_case
+  - key:             readability-identifier-naming.ClassMemberCase
+    value:           lower_case
+  - key:             readability-identifier-naming.ClassMemberSuffix
+    value:           _
   - key:             cert-dcl16-c.NewSuffixes
     value:           'L;LL;LU;LLU'
   - key:             cert-oop54-cpp.WarnOnlyIfThisHasSuspiciousField

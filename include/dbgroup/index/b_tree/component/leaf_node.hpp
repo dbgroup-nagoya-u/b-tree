@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
-#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -32,12 +31,12 @@
 // our libraries
 #include <dbgroup/index/utility.hpp>
 #include <dbgroup/lock/utility.hpp>
-#include <dbgroup/memory/utility.hpp>
 
 // local sources
 #include "dbgroup/index/b_tree/component/common.hpp"
 #include "dbgroup/index/b_tree/component/metadata.hpp"
 #include "dbgroup/index/b_tree/component/node_header.hpp"
+#include "dbgroup/index/b_tree/utility.hpp"
 
 namespace dbgroup::index::b_tree::component
 {
@@ -58,7 +57,6 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    *##########################################################################*/
 
   using Header = NodeHeader<Key, Comp, Lock>;
-  using ScanKey = std::optional<std::tuple<Key, size_t, bool>>;
 
   // header members used in this class
   using Header::GetKey;
@@ -71,7 +69,6 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   using Header::rec_num_;
   using Header::sib_node_;
   using Header::usage_;
-  using typename Header::KeyWOPtr;
   using typename Header::SIXGuard;
   using typename Header::XGuard;
 
@@ -119,11 +116,16 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   }
 
   /**
+   * @param buf A buffer that has `kMaxKeySize` bytes (only used for
+   * variable-length keys).
    * @return The lowest key.
+   * @note For variable-length keys, the returned key refers to the given
+   * buffer, and so it is not overwritten by loading other keys.
    */
   [[nodiscard]]
   auto
-  GetLowKey() const  //
+  GetLowKey(                                                 //
+      [[maybe_unused]] std::byte* const buf) const noexcept  //
       -> Key
   {
     assert(rec_num_ > 0);
@@ -132,9 +134,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     const auto meta = meta_arr_[0];
     const auto* const src_addr = ShiftAddr(this, meta.offset);
     if constexpr (IsVarLenData<Key>()) {
-      const auto key_len = meta.key_len;
-      key = ::dbgroup::memory::Allocate<KeyWOPtr>(key_len);
-      std::memcpy(key, src_addr, key_len);
+      key = std::bit_cast<Key>(buf);
+      std::memcpy(key, src_addr, meta.key_len);
     } else {
       std::memcpy(&key, src_addr, sizeof(Key));
     }
@@ -295,7 +296,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   template <bool kForward>
   void
   SearchEndPosition(  //
-      const ScanKey& end_key,
+      const ScanKey<Key>& end_key,
       bool& is_end,
       int32_t& end_pos) const noexcept
   {
@@ -403,7 +404,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       Merger<Payload, T> merger,
       SIXGuard& six_grd)
   {
-    constexpr uint32_t kMaxPaySize = MaxPaySize<Payload>();
+    constexpr uint32_t kMaxPaySize = MaxSize<Payload, kMaxVarPaySize>();
 
     const void* src = GetSrcAddr(payload);
     size_t len = pay_len;
@@ -498,8 +499,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     const auto begin = iter;
     this->BulkloadImpl(iter, iter_end, fill_factor, [&](const BulkIter& it) {
       const auto [key, payload, key_len, pay_len] = ParseEntry(*it);
-      VerifyKeyLength<Key>(key_len);
-      VerifyPayloadLength<Payload>(pay_len);
+      VerifyKeyLength<Key, kMaxVarKeySize>(key_len);
+      VerifyPayloadLength<Payload, kMaxVarPaySize>(pay_len);
       if ((has_prev || it != begin) && !kLess(ParseKey(*std::prev(it)).first, key)) [[unlikely]] {
         throw std::invalid_argument{"Bulkload entries must be sorted without duplicates."};
       }
