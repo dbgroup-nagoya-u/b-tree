@@ -42,12 +42,11 @@ ThreadSanitizer (`DBGROUP_TEST_SANITIZER=thread`) loads `test/tsan.supp` automat
 ### Build and Run Unit Tests
 
 ```bash
-mkdir build && cd build
-cmake .. \
+cmake -S . -B build/release \
   -DCMAKE_BUILD_TYPE=Release \
   -DB_TREE_BUILD_TESTS=ON
-cmake --build . --parallel --config Release
-ctest -C Release
+cmake --build build/release --parallel
+ctest --test-dir build/release
 ```
 
 ## Usage
