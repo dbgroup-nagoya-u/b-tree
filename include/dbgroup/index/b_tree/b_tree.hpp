@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -263,6 +264,9 @@ class BTree
    * this index (long-lived iterators delay the release of garbage). Since GC
    * guards cannot be nested, a thread holding the iterator must not call the
    * other APIs.
+   * @note If keys have variable-length data, the iterator copies the key to
+   * finish scanning, so callers can release the given keys after this function
+   * returns.
    */
   [[nodiscard]]
   auto
@@ -287,6 +291,9 @@ class BTree
    * this index (long-lived iterators delay the release of garbage). Since GC
    * guards cannot be nested, a thread holding the iterator must not call the
    * other APIs.
+   * @note If keys have variable-length data, the iterator copies the key to
+   * finish scanning, so callers can release the given keys after this function
+   * returns.
    */
   [[nodiscard]]
   auto

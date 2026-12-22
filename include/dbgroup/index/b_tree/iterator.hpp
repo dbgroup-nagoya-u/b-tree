@@ -110,9 +110,9 @@ class Iterator
       GCGuard&& gc_grd)
       : node_{static_cast<LeafNode*>(page)}
       , root_{root}
-      , end_key_{kForward ? end_key : begin_key}  // backward scans end at the begin key
       , gc_grd_{std::move(gc_grd)}
   {
+    CopyEndKey(kForward ? end_key : begin_key);  // backward scans end at the begin key
     if constexpr (kForward) {
       pos_ = SearchBeginNode(begin_key);
     } else {
@@ -131,10 +131,10 @@ class Iterator
       , key_len_{obj.key_len_}
       , pay_len_{obj.pay_len_}
       , root_{obj.root_}
-      , end_key_{std::move(obj.end_key_)}
       , gc_grd_{std::move(obj.gc_grd_)}
       , stack_{std::move(obj.stack_)}
   {
+    CopyEndKey(obj.end_key_);
     std::memcpy(key_, obj.key_, kMaxKeySize);
     std::memcpy(payload_, obj.payload_, kMaxPaySize);
   }
@@ -156,7 +156,7 @@ class Iterator
     key_len_ = rhs.key_len_;
     pay_len_ = rhs.pay_len_;
     root_ = rhs.root_;
-    end_key_ = std::move(rhs.end_key_);
+    CopyEndKey(rhs.end_key_);
     gc_grd_ = std::move(rhs.gc_grd_);
     stack_ = std::move(rhs.stack_);
     std::memcpy(key_, rhs.key_, kMaxKeySize);
@@ -593,6 +593,27 @@ class Iterator
    *##########################################################################*/
 
   /**
+   * @brief Set the end key of a scan range.
+   *
+   * @param end_key An end key given from a user or another iterator.
+   * @note Variable-length keys are copied into this iterator so that callers
+   * can release them.
+   */
+  void
+  CopyEndKey(  //
+      const ScanKey<Key>& end_key) noexcept
+  {
+    end_key_ = end_key;
+    if constexpr (IsVarLenData<Key>()) {
+      if (!end_key_) return;
+
+      auto& [key, key_len, closed] = *end_key_;
+      std::memcpy(&end_key_buf_[0], key, key_len);
+      key = std::bit_cast<Key>(&end_key_buf_[0]);
+    }
+  }
+
+  /**
    * @brief Release the page of the current node.
    *
    */
@@ -633,8 +654,12 @@ class Iterator
   /// @brief The root pointer of a tree.
   const std::atomic<NodeHeader*>* root_{};
 
-  /// @brief The end key given from a user.
+  /// @brief The key to finish scanning (i.e., the begin key for backward
+  /// scans).
   ScanKey<Key> end_key_{};
+
+  /// @brief A buffer for retaining a variable-length end key.
+  alignas(alignof(KeyWOPtr)) std::byte end_key_buf_[IsVarLenData<Key>() ? kMaxVarKeySize : 1]{};
 
   /// @brief The guard instance for preventing GC from reclaiming nodes.
   GCGuard gc_grd_{};
