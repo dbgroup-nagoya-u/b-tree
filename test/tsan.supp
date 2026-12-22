@@ -6,3 +6,7 @@
 race:dbgroup::index::b_tree::component::NodeHeader
 race:dbgroup::index::b_tree::component::InnerNode
 race:dbgroup::index::b_tree::component::LeafNode
+
+# Iterators copy entire pages, including lock words, and validate them in the
+# same way. Writers may lock the pages without functions of node classes.
+race:dbgroup::index::b_tree::Iterator
