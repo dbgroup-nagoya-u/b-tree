@@ -322,14 +322,14 @@ class Iterator
       return 0;
     }
 
-    const auto& [key, _, closed] = *begin_key;
+    const auto& [key, key_len, closed] = *begin_key;
     while (true) {
-      auto [node, grd] = component::SearchNode(*root_, stack, key);
+      auto [node, grd] = component::SearchNode(*root_, stack, key, key_len);
       std::memcpy(static_cast<void*>(node_), node, node->PageSize());
       if (grd.VerifyVersion(kNoMask)) break;
       stack.emplace_back(node);
     }
-    const auto [found, deleted, pos] = node_->CheckUniqueness(key);
+    const auto [found, deleted, pos] = node_->CheckUniqueness(key, key_len);
     return pos + static_cast<int32_t>(found && !closed);
   }
 
@@ -356,14 +356,14 @@ class Iterator
       return static_cast<int32_t>(node_->RecNum()) - 1;
     }
 
-    const auto& [key, _, closed] = *end_key;
+    const auto& [key, key_len, closed] = *end_key;
     while (true) {
-      SearchNodeBackward(key, !closed);
+      SearchNodeBackward(key, key_len, !closed);
       auto& [node, _, grd] = stack_.back();
       std::memcpy(static_cast<void*>(node_), node, node->PageSize());
       if (grd.VerifyVersion(kNoMask)) break;
     }
-    const auto [found, deleted, pos] = node_->CheckUniqueness(key);
+    const auto [found, deleted, pos] = node_->CheckUniqueness(key, key_len);
     return pos - static_cast<int32_t>(!found || deleted || !closed);
   }
 
@@ -439,12 +439,14 @@ class Iterator
    * @brief Search a node that may have a target key in backward order.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @param open A flag for indicating open intervals.
    * @note A found node is retained in the stack.
    */
   void
   SearchNodeBackward(  //
       const Key& key,
+      const size_t key_len,
       const bool open = true)
   {
     NodeHeader* child{};
@@ -461,7 +463,7 @@ class Iterator
           if (node->Level() == 0) return;
 
           auto* const inner = static_cast<InnerNode*>(node);
-          pos = inner->SearchRecord(key).second - 1;
+          pos = inner->SearchRecord(key, key_len).second - 1;
           child = inner->GetChild(pos--);
           if (grd.VerifyVersion(kInsDelMask)) break;
         }
@@ -539,18 +541,18 @@ class Iterator
     OptGuard grd{};
     NodeHeader* sib_node = node_->GetSibNode();
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
-    const auto key = node_->GetHighKey(key_buf);
+    const auto [key, key_len] = node_->GetHighKey(key_buf);
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     do {
       stack.emplace_back(sib_node);
-      std::tie(sib_node, grd) = component::SearchNode(*root_, stack, key);
+      std::tie(sib_node, grd) = component::SearchNode(*root_, stack, key, key_len);
       std::memcpy(static_cast<void*>(node_), sib_node, sib_node->PageSize());
     } while (!grd.VerifyVersion(kNoMask));
 
     // deleted records are skipped when fetching, so start from the high key
-    return node_->SearchRecord(key).second;
+    return node_->SearchRecord(key, key_len).second;
   }
 
   /**
@@ -577,15 +579,15 @@ class Iterator
     }
 
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
-    const auto key = node_->GetLowKey(key_buf);
+    const auto [key, key_len] = node_->GetLowKey(key_buf);
     while (true) {
-      SearchNodeBackward(key);
+      SearchNodeBackward(key, key_len);
       auto& [node, _, grd] = stack_.back();
       std::memcpy(static_cast<void*>(node_), node, node->PageSize());
       if (grd.VerifyVersion(kNoMask)) break;
     }
 
-    return node_->SearchRecord(key).second - 1;
+    return node_->SearchRecord(key, key_len).second - 1;
   }
 
   /*##########################################################################*

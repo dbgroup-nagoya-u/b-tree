@@ -118,7 +118,8 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   /**
    * @param buf A buffer that has `kMaxKeySize` bytes (only used for
    * variable-length keys).
-   * @return The lowest key.
+   * @retval 1st: The lowest key.
+   * @retval 2nd: The length of the lowest key.
    * @note For variable-length keys, the returned key refers to the given
    * buffer, and so it is not overwritten by loading other keys.
    */
@@ -126,7 +127,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
   auto
   GetLowKey(                                                 //
       [[maybe_unused]] std::byte* const buf) const noexcept  //
-      -> Key
+      -> std::pair<Key, size_t>
   {
     assert(rec_num_ > 0);
 
@@ -139,13 +140,14 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
     } else {
       std::memcpy(&key, src_addr, sizeof(Key));
     }
-    return key;
+    return {key, meta.key_len};
   }
 
   /**
    * @brief Get the position of a search key using binary search.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @retval 1st: true if a target key is found.
    * @retval 1st: false otherwise.
    * @retval 2nd: The position of a found record.
@@ -154,11 +156,12 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    */
   [[nodiscard]]
   auto
-  SearchRecord(                       //
-      const Key& key) const noexcept  //
+  SearchRecord(  //
+      const Key& key,
+      const size_t key_len) const noexcept  //
       -> std::pair<bool, int32_t>
   {
-    return this->SearchRecordImpl(key, 0);
+    return this->SearchRecordImpl(key, key_len, 0);
   }
 
   /**
@@ -188,6 +191,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    * @brief Get the position of a search key using binary search.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @retval 1st: true if a target key is found.
    * @retval 1st: false otherwise.
    * @retval 2nd: true if a target record is deleted.
@@ -198,11 +202,12 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
    */
   [[nodiscard]]
   auto
-  CheckUniqueness(                    //
-      const Key& key) const noexcept  //
+  CheckUniqueness(  //
+      const Key& key,
+      const size_t key_len) const noexcept  //
       -> std::tuple<bool, bool, int32_t>
   {
-    const auto [found, pos] = SearchRecord(key);
+    const auto [found, pos] = SearchRecord(key, key_len);
     return {found, meta_arr_[pos].deleted, pos};
   }
 
@@ -311,7 +316,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       return;
     }
 
-    const auto& [key, _, closed] = *end_key;
+    const auto& [key, key_len, closed] = *end_key;
     if constexpr (kForward) {
       is_end = !sib_node_ || this->Include(key);
       end_pos = rec_num_;
@@ -320,7 +325,7 @@ class LeafNode : public NodeHeader<Key, Comp, Lock>
       end_pos = 0;
     }
     if (is_end) {
-      const auto [found, deleted, pos] = CheckUniqueness(key);
+      const auto [found, deleted, pos] = CheckUniqueness(key, key_len);
       if constexpr (kForward) {
         end_pos = pos + static_cast<int32_t>(found && !deleted && closed);
       } else {

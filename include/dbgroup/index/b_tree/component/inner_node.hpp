@@ -162,6 +162,7 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @brief Get the position of a search key using binary search.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @retval 1st: true if a target key is found.
    * @retval 1st: false otherwise.
    * @retval 2nd: The position of a found record.
@@ -170,11 +171,12 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    */
   [[nodiscard]]
   auto
-  SearchRecord(                       //
-      const Key& key) const noexcept  //
+  SearchRecord(  //
+      const Key& key,
+      const size_t key_len) const noexcept  //
       -> std::pair<bool, int32_t>
   {
-    return this->SearchRecordImpl(key, 1);
+    return this->SearchRecordImpl(key, key_len, 1);
   }
 
   /**
@@ -210,15 +212,17 @@ class InnerNode : public NodeHeader<Key, Comp, Lock>
    * @brief Search a child node with a given key using binary search.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @return A child node.
    */
   [[nodiscard]]
   auto
-  SearchChild(                        //
-      const Key& key) const noexcept  //
+  SearchChild(  //
+      const Key& key,
+      const size_t key_len) const noexcept  //
       -> Header*
   {
-    auto [found, pos] = SearchRecord(key);
+    auto [found, pos] = SearchRecord(key, key_len);
     pos -= static_cast<int32_t>(!found);
     return GetChild(pos);
   }

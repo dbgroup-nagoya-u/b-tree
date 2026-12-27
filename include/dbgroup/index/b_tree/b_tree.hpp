@@ -241,9 +241,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      const auto [found, deleted, pos] = node->CheckUniqueness(key);
+      const auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       const auto exist = found && !deleted;
       if (exist) {
         node->CopyOldPayload(pos, out);
@@ -365,9 +365,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
@@ -414,9 +414,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (found && !deleted) {
         node->CopyOldPayload(pos, old);
         if (grd.VerifyVersion(kNoMask)) return false;
@@ -473,9 +473,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
       } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
@@ -515,9 +515,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
       } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
@@ -996,13 +996,13 @@ class BTree
       }
 
       // insert a new down link
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len, level);
       if (!tmp_node) {  // the parent level has been removed
         std::this_thread::yield();
         continue;  // retry from the root creation with the empty stack
       }
       auto* const node = static_cast<InnerNode*>(tmp_node);
-      auto [found, pos] = node->SearchRecord(key);
+      auto [found, pos] = node->SearchRecord(key, key_len);
       auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
@@ -1050,12 +1050,12 @@ class BTree
     }
 
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
-    const auto key = l_child->GetHighKey(key_buf);
+    const auto [key, key_len] = l_child->GetHighKey(key_buf);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len, level);
       if (!tmp_node) break;  // the parent level has been removed
       auto* const node = static_cast<InnerNode*>(tmp_node);
-      auto [found, pos] = node->SearchRecord(key);
+      auto [found, pos] = node->SearchRecord(key, key_len);
       if (!found) {
         if (!grd.VerifyVersion(kInsDelMask)) continue;
         break;  // a downlink has not been inserted yet or is leftmost in a node
