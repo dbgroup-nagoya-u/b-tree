@@ -684,6 +684,39 @@ TEST(BTreeLengthTest, InvalidVariableLengthPayloadsThrowExceptions)
   EXPECT_EQ(ReadVar(index, kKey), std::vector<std::byte>{});
 }
 
+TEST(BTreeLengthTest, SplitsKeepSpaceForLongestHighKeys)
+{
+  // the first digits determine the order of keys, and the others are padding
+  constexpr size_t kStride = 37;
+  std::vector<std::string> sorted{};
+  sorted.reserve(kRecNum);
+  for (size_t i = 0; i < kRecNum; ++i) {
+    auto& key = sorted.emplace_back(std::to_string(kRecNum + i));
+    key.resize(kMaxVarKeySize - 1 - ((i * kStride) % (kMaxVarKeySize - 1 - key.size())), 'a');
+  }
+
+  // rightmost/leftmost nodes are split unevenly in ascending/descending order
+  for (const bool ascending : {true, false}) {
+    VarKeyIndex index{kPageSize};
+    for (size_t i = 0; i < kRecNum; ++i) {
+      const auto pos = ascending ? i : kRecNum - 1 - i;
+      auto& key = sorted[pos];
+      ASSERT_TRUE(index.Insert(key.data(), key.size() + 1, pos, kLen));
+    }
+
+    size_t pos = 0;
+    for (auto&& iter = index.Scan(); iter; ++iter, ++pos) {
+      ASSERT_LT(pos, kRecNum);
+      ASSERT_STREQ(iter.GetKey(), sorted[pos].data());
+      ASSERT_EQ(iter.GetPayload(), pos);
+    }
+    EXPECT_EQ(pos, kRecNum);
+    for (auto& key : sorted) {
+      ASSERT_TRUE(index.Read(key.data(), key.size() + 1, nullptr));
+    }
+  }
+}
+
 /*############################################################################*
  * Test definitions: user-defined variable-length keys
  *############################################################################*/

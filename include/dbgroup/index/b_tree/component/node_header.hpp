@@ -975,6 +975,8 @@ class NodeHeader
    * @param[in,out] pos The begin position of target records.
    * @param[in] end_pos The end position of target records.
    * @param[in] sep_size The desired size of a left node.
+   * @note When splitting a node, this may stop before `sep_size` to keep the
+   * space reserved for a highest key.
    */
   template <bool kSearchSplitPos = false>
   void
@@ -991,7 +993,10 @@ class NodeHeader
       const auto rec_len = meta.rec_len;
       const auto total_len = rec_len + kMetaSize;
       if constexpr (kSearchSplitPos) {
-        if (usage_ + (total_len / 2) > sep_size) break;
+        if (usage_ + (total_len / 2) > sep_size
+            || kHeaderSize + kMetaSize * rec_num_ + total_len > offset_) {
+          break;
+        }
       }
       offset_ -= rec_len;
       std::memcpy(ShiftAddr(this, offset_), ShiftAddr(src, meta.offset), rec_len);

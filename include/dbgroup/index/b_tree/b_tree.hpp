@@ -1333,9 +1333,7 @@ class BTree
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
     const auto size = static_cast<uint32_t>(page_size);
-    const uint32_t max_split_size = component::kHeaderSize + (size - component::kHeaderSize) * 0.75
-                                    + kMaxRecSize * 0.5 + kMaxKeySize;
-    if (max_split_size > size || kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
+    if (kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
       throw std::invalid_argument{"The page size is too small to store records."};
     }
     return size;
