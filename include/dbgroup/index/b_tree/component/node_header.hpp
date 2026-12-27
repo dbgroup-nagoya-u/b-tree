@@ -18,6 +18,7 @@
 #define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -531,7 +532,7 @@ class NodeHeader
   }
 
   /**
-   * @brief Get the position of a search key using binary search.
+   * @brief Get the position of a search key.
    *
    * @param key A search key.
    * @param key_len The length of a search key.
@@ -545,6 +546,71 @@ class NodeHeader
   [[nodiscard]]
   auto
   SearchRecordImpl(  //
+      const Key& key,
+      const size_t key_len,
+      const int32_t begin_pos) const noexcept  //
+      -> std::pair<bool, int32_t>
+  {
+    if constexpr (kUseLinearSearch) {
+      const int32_t rec_num = rec_num_;
+      if (rec_num - begin_pos <= kMaxLinearSearchNum) {
+        return SearchLinearly(key, key_len, begin_pos, rec_num);
+      }
+    }
+    return SearchBinary(key, key_len, begin_pos);
+  }
+
+  /**
+   * @brief Get the position of a search key by checking records from the front.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param pos The begin position of the search space.
+   * @param end_pos The end position of the search space (exclusive).
+   * @return The same as `SearchRecordImpl`.
+   */
+  [[nodiscard]]
+  auto
+  SearchLinearly(  //
+      const Key& key,
+      [[maybe_unused]] const size_t key_len,
+      int32_t pos,
+      const int32_t end_pos) const noexcept  //
+      -> std::pair<bool, int32_t>
+  {
+    for (; pos < end_pos; ++pos) {
+      const auto meta = meta_arr_[pos];
+      if (meta.offset + sizeof(Key) > page_size_) [[unlikely]] {
+        break;  // read corrupted data due to OCC
+      }
+
+      if constexpr (InPlaceComparable<Comp, Key>) {
+        const auto* const addr = ShiftAddr(this, meta.offset);
+        const auto cmp = kLess.CompareInPlace(key, key_len, addr, sizeof(Key));
+        if (cmp <= 0) return {cmp == 0, pos};
+      } else {
+        const auto index_key = GetKey(meta);
+        if (!kLess(index_key, key)) return {!kLess(key, index_key), pos};
+      }
+    }
+    return {false, pos};
+  }
+
+  /**
+   * @brief Get the position of a search key using binary search.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param begin_pos The begin position of the search space.
+   * @retval 1st: true if a target key is found.
+   * @retval 1st: false otherwise.
+   * @retval 2nd: The position of a found record.
+   * @note If no specified key is in this node, this returns the minimum
+   * position greater than the specified key.
+   */
+  [[nodiscard]]
+  auto
+  SearchBinary(  //
       const Key& key,
       const size_t key_len,
       const int32_t begin_pos) const noexcept  //
@@ -934,6 +1000,21 @@ class NodeHeader
       assert(kHeaderSize + kMetaSize * rec_num_ <= offset_);
     }
   }
+
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  /// @brief The maximum size of keys for linear search.
+  static constexpr size_t kMaxLinearSearchKeySize = 64;
+
+  /// @brief A flag for using linear search in nodes with a few small keys.
+  static constexpr bool kUseLinearSearch =
+      !IsVarLenData<Key>() && kMaxKeySize <= kMaxLinearSearchKeySize;
+
+  /// @brief The maximum number of records to be searched linearly (64 for keys
+  /// of up to 8 bytes, and inversely proportional to the size of larger keys).
+  static constexpr int32_t kMaxLinearSearchNum = 512 / std::max<size_t>(kMaxKeySize, kWordSize);
 
   /*##########################################################################*
    * Static assertions
