@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -150,6 +151,8 @@ class BTree
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
+   * @param scan_fallback The number of retries for copying each leaf node before
+   * scans fall back to shared locks (default: `64Ki / page_size`).
    * @throws std::invalid_argument if the page size, the maximum size of merged
    * nodes, or the size threshold for invoking a merge-operation is invalid.
    */
@@ -158,10 +161,12 @@ class BTree
       const size_t gc_interval_ms = kDefaultGCTime,
       const size_t gc_thread_num = kDefaultGCThreadNum,
       const std::optional<size_t> min_node_size = std::nullopt,
-      const std::optional<size_t> max_merged_size = std::nullopt)
+      const std::optional<size_t> max_merged_size = std::nullopt,
+      const std::optional<size_t> scan_fallback = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
+      , scan_fallback_{scan_fallback.value_or(kDefaultScanRetrySize / page_size_)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
   }
@@ -176,6 +181,8 @@ class BTree
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
+   * @param scan_fallback The number of retries for copying each leaf node before
+   * scans fall back to shared locks (default: `64Ki / page_size`).
    * @throws std::invalid_argument if the garbage collector is `nullptr`, or
    * the page size, the maximum size of merged nodes, or the size threshold for
    * invoking a merge-operation is invalid.
@@ -184,10 +191,12 @@ class BTree
       std::shared_ptr<GC> gc,
       const size_t page_size = kDefaultPageSize,
       const std::optional<size_t> min_node_size = std::nullopt,
-      const std::optional<size_t> max_merged_size = std::nullopt)
+      const std::optional<size_t> max_merged_size = std::nullopt,
+      const std::optional<size_t> scan_fallback = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
+      , scan_fallback_{scan_fallback.value_or(kDefaultScanRetrySize / page_size_)}
       , gc_{VerifyGC(std::move(gc))}
   {
   }
@@ -240,9 +249,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      const auto [found, deleted, pos] = node->CheckUniqueness(key);
+      const auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       const auto exist = found && !deleted;
       if (exist) {
         node->CopyOldPayload(pos, out);
@@ -263,6 +272,9 @@ class BTree
    * this index (long-lived iterators delay the release of garbage). Since GC
    * guards cannot be nested, a thread holding the iterator must not call the
    * other APIs.
+   * @note If keys have variable-length data, the iterator copies the key to
+   * finish scanning, so callers can release the given keys after this function
+   * returns.
    */
   [[nodiscard]]
   auto
@@ -273,7 +285,8 @@ class BTree
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-    return Iterator<true>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
+    return Iterator<true>{begin_key,   end_key,           &root_,
+                          AllocPage(), std::move(gc_grd), scan_fallback_};
   }
 
   /**
@@ -287,6 +300,9 @@ class BTree
    * this index (long-lived iterators delay the release of garbage). Since GC
    * guards cannot be nested, a thread holding the iterator must not call the
    * other APIs.
+   * @note If keys have variable-length data, the iterator copies the key to
+   * finish scanning, so callers can release the given keys after this function
+   * returns.
    */
   [[nodiscard]]
   auto
@@ -297,7 +313,8 @@ class BTree
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-    return Iterator<false>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
+    return Iterator<false>{begin_key,   end_key,           &root_,
+                           AllocPage(), std::move(gc_grd), scan_fallback_};
   }
 
   /*##########################################################################*
@@ -358,9 +375,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
         if (VerNE<kInsDelMask>(grd, six_grd)) {
           deleted = node->LinearSearch(key, pos, found);
@@ -407,9 +424,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (found && !deleted) {
         node->CopyOldPayload(pos, old);
         if (grd.VerifyVersion(kNoMask)) return false;
@@ -466,9 +483,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
       } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
@@ -508,9 +525,9 @@ class BTree
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len);
       auto* const node = static_cast<LeafNode*>(tmp_node);
-      auto [found, deleted, pos] = node->CheckUniqueness(key);
+      auto [found, deleted, pos] = node->CheckUniqueness(key, key_len);
       if (!found || deleted) {
         if (grd.VerifyVersion(kInsDelMask)) return false;
       } else if (auto six_grd = grd.TryLockSIX(kSMOMask); six_grd) {
@@ -693,10 +710,12 @@ class BTree
         -> std::unique_ptr<T>
     {
       if (gc_) {
-        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_);
+        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_,
+                                   scan_fallback_);
       }
       return std::make_unique<T>(  //
-          page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_);
+          page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_,
+          scan_fallback_);
     }
 
     /*########################################################################*
@@ -771,6 +790,20 @@ class BTree
     }
 
     /**
+     * @param scan_fallback The number of retries for copying each leaf node
+     * before scans fall back to shared locks.
+     * @return Oneself.
+     */
+    auto
+    SetScanFallback(                          //
+        const size_t scan_fallback) noexcept  //
+        -> BuilderFor&
+    {
+      scan_fallback_ = scan_fallback;
+      return *this;
+    }
+
+    /**
      * @param gc A garbage collector shared with other indexes.
      * @return Oneself.
      * @note A set garbage collector takes priority over the parameters of
@@ -806,6 +839,10 @@ class BTree
     /// @brief The maximum size of merged nodes (the default value is computed
     /// from the page size if not set).
     std::optional<size_t> max_merged_size_{};
+
+    /// @brief The number of retries before scans fall back to shared locks
+    /// (derived from the page size if not set).
+    std::optional<size_t> scan_fallback_{};
 
     /// @brief A garbage collector shared with other indexes (if set).
     std::shared_ptr<GC> gc_{};
@@ -989,13 +1026,13 @@ class BTree
       }
 
       // insert a new down link
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len, level);
       if (!tmp_node) {  // the parent level has been removed
         std::this_thread::yield();
         continue;  // retry from the root creation with the empty stack
       }
       auto* const node = static_cast<InnerNode*>(tmp_node);
-      auto [found, pos] = node->SearchRecord(key);
+      auto [found, pos] = node->SearchRecord(key, key_len);
       auto six_grd = grd.TryLockSIX(kSMOMask);
       if (!six_grd) continue;  // another thread has modified the structure
       if (VerNE<kInsDelMask>(grd, six_grd)) {
@@ -1043,12 +1080,12 @@ class BTree
     }
 
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
-    const auto key = l_child->GetHighKey(key_buf);
+    const auto [key, key_len] = l_child->GetHighKey(key_buf);
     while (true) {
-      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, level);
+      auto [tmp_node, grd] = component::SearchNode(root_, stack, key, key_len, level);
       if (!tmp_node) break;  // the parent level has been removed
       auto* const node = static_cast<InnerNode*>(tmp_node);
-      auto [found, pos] = node->SearchRecord(key);
+      auto [found, pos] = node->SearchRecord(key, key_len);
       if (!found) {
         if (!grd.VerifyVersion(kInsDelMask)) continue;
         break;  // a downlink has not been inserted yet or is leftmost in a node
@@ -1326,9 +1363,7 @@ class BTree
         kMaxKeySize + (kMaxPaySize > component::kPtrSize ? kMaxPaySize : component::kPtrSize)
         + component::kMetaSize;
     const auto size = static_cast<uint32_t>(page_size);
-    const uint32_t max_split_size = component::kHeaderSize + (size - component::kHeaderSize) * 0.75
-                                    + kMaxRecSize * 0.5 + kMaxKeySize;
-    if (max_split_size > size || kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
+    if (kMaxRecSize > (size - component::kHeaderSize) / 3) [[unlikely]] {
       throw std::invalid_argument{"The page size is too small to store records."};
     }
     return size;
@@ -1459,6 +1494,9 @@ class BTree
 
   /// @brief The size threshold for invoking a merge-operation.
   const size_t min_node_size_{};
+
+  /// @brief The number of retries before scans fall back to shared locks.
+  const size_t scan_fallback_{};
 
   /// @brief A garbage collector.
   std::shared_ptr<GC> gc_{};

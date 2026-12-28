@@ -40,5 +40,17 @@ endfunction()
 # add unit tests to build targets
 ADD_DBGROUP_TEST("b_tree_test")
 ADD_DBGROUP_TEST("iterator_test")
+ADD_DBGROUP_TEST("fallback_test")
 ADD_DBGROUP_TEST("single_thread_test")
+ADD_DBGROUP_TEST("single_thread_varlen_test")
 ADD_DBGROUP_TEST("multi_thread_test")
+ADD_DBGROUP_TEST("multi_thread_varlen_test")
+
+# let CTest schedule multi-threaded tests by the number of their worker threads
+set_tests_properties(
+  "multi_thread_test"
+  "multi_thread_varlen_test"
+  PROPERTIES PROCESSORS ${DBGROUP_TEST_THREAD_NUM}
+)
+set_tests_properties("b_tree_test" PROPERTIES PROCESSORS 4)
+set_tests_properties("fallback_test" PROPERTIES PROCESSORS 6)

@@ -18,12 +18,14 @@
 #define B_TREE_DBGROUP_INDEX_B_TREE_COMPONENT_NODE_HEADER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -40,6 +42,7 @@
 // we intentionally use a zero-length array for record metadata
 #pragma GCC diagnostic ignored "-Warray-bounds"
 #if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
 #pragma GCC diagnostic ignored "-Wzero-length-bounds"
 #endif
 
@@ -139,8 +142,7 @@ class NodeHeader
     tmp->template CopyRecords<kSplit>(l_node, pos, l_node->rec_num_, sep_size);
     const auto sep_meta = l_node->meta_arr_[pos];
     tmp->CopyHighKey(ShiftAddr(l_node, sep_meta.offset), sep_meta.key_len);
-    key = tmp->GetHighKey(key_buf);  // keep the separator key
-    key_len = sep_meta.key_len;
+    std::tie(key, key_len) = tmp->GetHighKey(key_buf);  // keep the separator key
 
     // copy split-right records to this node
     CopyHighKey(ShiftAddr(l_node, offset_), l_node->hk_len_);
@@ -250,7 +252,8 @@ class NodeHeader
   /**
    * @param buf A buffer that has `kMaxKeySize` bytes (only used for
    * variable-length keys).
-   * @return The highest key.
+   * @retval 1st: The highest key.
+   * @retval 2nd: The length of the highest key.
    * @note For variable-length keys, the returned key refers to the given
    * buffer, and so it is not overwritten by loading other keys.
    */
@@ -258,7 +261,7 @@ class NodeHeader
   auto
   GetHighKey(                                                //
       [[maybe_unused]] std::byte* const buf) const noexcept  //
-      -> Key
+      -> std::pair<Key, size_t>
   {
     assert(hk_len_ > 0);
 
@@ -270,7 +273,7 @@ class NodeHeader
     } else {
       std::memcpy(&key, src_addr, sizeof(Key));
     }
-    return key;
+    return {key, hk_len_};
   }
 
   /**
@@ -529,9 +532,10 @@ class NodeHeader
   }
 
   /**
-   * @brief Get the position of a search key using binary search.
+   * @brief Get the position of a search key.
    *
    * @param key A search key.
+   * @param key_len The length of a search key.
    * @param begin_pos The begin position of the search space.
    * @retval 1st: true if a target key is found.
    * @retval 1st: false otherwise.
@@ -543,6 +547,72 @@ class NodeHeader
   auto
   SearchRecordImpl(  //
       const Key& key,
+      const size_t key_len,
+      const int32_t begin_pos) const noexcept  //
+      -> std::pair<bool, int32_t>
+  {
+    if constexpr (kUseLinearSearch) {
+      const int32_t rec_num = rec_num_;
+      if (rec_num - begin_pos <= kMaxLinearSearchNum) {
+        return SearchLinearly(key, key_len, begin_pos, rec_num);
+      }
+    }
+    return SearchBinary(key, key_len, begin_pos);
+  }
+
+  /**
+   * @brief Get the position of a search key by checking records from the front.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param pos The begin position of the search space.
+   * @param end_pos The end position of the search space (exclusive).
+   * @return The same as `SearchRecordImpl`.
+   */
+  [[nodiscard]]
+  auto
+  SearchLinearly(  //
+      const Key& key,
+      [[maybe_unused]] const size_t key_len,
+      int32_t pos,
+      const int32_t end_pos) const noexcept  //
+      -> std::pair<bool, int32_t>
+  {
+    for (; pos < end_pos; ++pos) {
+      const auto meta = meta_arr_[pos];
+      if (meta.offset + sizeof(Key) > page_size_) [[unlikely]] {
+        break;  // read corrupted data due to OCC
+      }
+
+      if constexpr (InPlaceComparable<Comp, Key>) {
+        const auto* const addr = ShiftAddr(this, meta.offset);
+        const auto cmp = kLess.CompareInPlace(key, key_len, addr, sizeof(Key));
+        if (cmp <= 0) return {cmp == 0, pos};
+      } else {
+        const auto index_key = GetKey(meta);
+        if (!kLess(index_key, key)) return {!kLess(key, index_key), pos};
+      }
+    }
+    return {false, pos};
+  }
+
+  /**
+   * @brief Get the position of a search key using binary search.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param begin_pos The begin position of the search space.
+   * @retval 1st: true if a target key is found.
+   * @retval 1st: false otherwise.
+   * @retval 2nd: The position of a found record.
+   * @note If no specified key is in this node, this returns the minimum
+   * position greater than the specified key.
+   */
+  [[nodiscard]]
+  auto
+  SearchBinary(  //
+      const Key& key,
+      const size_t key_len,
       const int32_t begin_pos) const noexcept  //
       -> std::pair<bool, int32_t>
   {
@@ -552,15 +622,15 @@ class NodeHeader
     while (pos <= end_pos) {
       const int32_t cur_pos = (pos + end_pos) / 2;
       const auto meta = meta_arr_[cur_pos];
-      const auto key_len = meta.key_len;
-      if (meta.offset + key_len > page_size_ || key_len > kMaxKeySize) [[unlikely]] {
+      const auto rec_key_len = meta.key_len;
+      if (meta.offset + rec_key_len > page_size_ || rec_key_len > kMaxKeySize) [[unlikely]] {
         break;  // read corrupted data due to OCC
       }
 
-      const auto index_key = GetKey(meta);
-      if (kLess(key, index_key)) {
+      const auto cmp = CompareKey(key, key_len, meta);
+      if (cmp < 0) {
         end_pos = cur_pos - 1;
-      } else if (kLess(index_key, key)) {
+      } else if (cmp > 0) {
         pos = cur_pos + 1;
       } else {  // the target key has been found
         pos = cur_pos;
@@ -618,6 +688,35 @@ class NodeHeader
       found = true;
     }
     return meta.deleted;
+  }
+
+  /**
+   * @brief Compare a search key with the key of a record.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param meta Record metadata.
+   * @retval A negative value if the search key is less than the record key.
+   * @retval Zero if the keys are equivalent.
+   * @retval A positive value if the search key is greater than the record key.
+   * @note The record key is not copied if the comparator can compare it in
+   * place.
+   */
+  [[nodiscard]]
+  auto
+  CompareKey(  //
+      const Key& key,
+      [[maybe_unused]] const size_t key_len,
+      const Metadata meta) const noexcept  //
+      -> int
+  {
+    if constexpr (InPlaceComparable<Comp, Key>) {
+      return kLess.CompareInPlace(key, key_len, ShiftAddr(this, meta.offset), meta.key_len);
+    } else {
+      const auto index_key = GetKey(meta);
+      if (kLess(key, index_key)) return -1;
+      return static_cast<int>(kLess(index_key, key));
+    }
   }
 
   /**
@@ -876,6 +975,8 @@ class NodeHeader
    * @param[in,out] pos The begin position of target records.
    * @param[in] end_pos The end position of target records.
    * @param[in] sep_size The desired size of a left node.
+   * @note When splitting a node, this may stop before `sep_size` to keep the
+   * space reserved for a highest key.
    */
   template <bool kSearchSplitPos = false>
   void
@@ -892,7 +993,10 @@ class NodeHeader
       const auto rec_len = meta.rec_len;
       const auto total_len = rec_len + kMetaSize;
       if constexpr (kSearchSplitPos) {
-        if (usage_ + (total_len / 2) > sep_size) break;
+        if (usage_ + (total_len / 2) > sep_size
+            || kHeaderSize + kMetaSize * rec_num_ + total_len > offset_) {
+          break;
+        }
       }
       offset_ -= rec_len;
       std::memcpy(ShiftAddr(this, offset_), ShiftAddr(src, meta.offset), rec_len);
@@ -901,6 +1005,21 @@ class NodeHeader
       assert(kHeaderSize + kMetaSize * rec_num_ <= offset_);
     }
   }
+
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  /// @brief The maximum size of keys for linear search.
+  static constexpr size_t kMaxLinearSearchKeySize = 64;
+
+  /// @brief A flag for using linear search in nodes with a few small keys.
+  static constexpr bool kUseLinearSearch =
+      !IsVarLenData<Key>() && kMaxKeySize <= kMaxLinearSearchKeySize;
+
+  /// @brief The maximum number of records to be searched linearly (64 for keys
+  /// of up to 8 bytes, and inversely proportional to the size of larger keys).
+  static constexpr int32_t kMaxLinearSearchNum = 512 / std::max<size_t>(kMaxKeySize, kWordSize);
 
   /*##########################################################################*
    * Static assertions

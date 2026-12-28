@@ -42,12 +42,11 @@ ThreadSanitizer (`DBGROUP_TEST_SANITIZER=thread`) loads `test/tsan.supp` automat
 ### Build and Run Unit Tests
 
 ```bash
-mkdir build && cd build
-cmake .. \
+cmake -S . -B build/release \
   -DCMAKE_BUILD_TYPE=Release \
   -DB_TREE_BUILD_TESTS=ON
-cmake --build . --parallel --config Release
-ctest -C Release
+cmake --build build/release --parallel
+ctest --test-dir build/release
 ```
 
 ## Usage
@@ -87,16 +86,18 @@ auto tree = BTree_t::Builder{}
                 .SetGCThreadNum(1)
                 .SetMinNodeSize(1024)
                 .SetMaxMergedSize(4096)
+                .SetScanFallback(2)
                 .Build();  // std::unique_ptr<BTree_t>
 ```
 
 `BTreeFixLen::Builder` provides the same setters, and its `Build` returns `std::unique_ptr<BTreeFixLen>`.
 
-- `SetPageSize`: The page size for each node (default: `4096`). This must be a power of two in [512, 65536] and large enough to store records of the maximum size.
+- `SetPageSize`: The page size for each node (default: `4096`). This must be a power of two in [512, 65536] and large enough to store three records of the maximum size (e.g., 1024-byte pages can store keys of up to 256 bytes with 8-byte payloads).
 - `SetGCInterval`: The interval of garbage collection in milliseconds (default: `100`).
 - `SetGCThreadNum`: The number of worker threads for garbage collection (default: `1`).
 - `SetMinNodeSize`: Invoking a merge-operation if the size of a node becomes lower than this threshold (default: `page_size / 8` or the maximum size of merged nodes if smaller). This threshold must not exceed the maximum size of merged nodes.
 - `SetMaxMergedSize`: Merging a node with its right sibling only if their total size does not exceed this threshold (default: `page_size / 2`). This threshold must not exceed the page size.
+- `SetScanFallback`: The number of retries for copying each leaf node before scans fall back to shared locks (default: `64Ki / page_size`, e.g., `16` for 4 KiB pages and `1` for 64 KiB pages). This prevents scans of large leaf nodes from starving under frequent writes, while small ones rarely reach the limit. For example, `0` acquires a shared lock after the first failure, and `kNoFallback` disables fallback. The other procedures (i.e., traversal in inner nodes, point reads, and write operations) do not fall back.
 - `SetGC`: A garbage collector shared with other indexes. If it is set, the B<sup>+</sup>-tree shares it, and so the parameters of garbage collection are ignored.
 
 If any parameter is invalid, `Build` throws `std::invalid_argument`.
@@ -104,6 +105,21 @@ If any parameter is invalid, `Build` throws `std::invalid_argument`.
 ### Read/Write APIs
 
 We provide the same read/write APIs for the implemented indexes. See [here](https://github.com/dbgroup-nagoya-u/index-benchmark/wiki/Common-APIs-for-Index-Implementations) for common APIs and usage examples.
+
+### Comparators for In-Place Comparison
+
+This library copies stored keys into an aligned buffer and passes them to `operator()` of a comparator by default. If a comparator also has `CompareInPlace` (i.e., it satisfies the `::dbgroup::index::InPlaceComparable` concept in [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility)), searches in each node use this function to compare keys without copying them. This is effective for variable-length keys, which are used by specializing `::dbgroup::index::IsVarLenData`, and large fixed-length keys. Note that nodes with a few fixed-length keys (at most 512 bytes in total) of up to 64 bytes are searched linearly instead of using binary search.
+
+```cpp
+struct Comp {
+  auto operator()(const Key& lhs, const Key& rhs) const noexcept -> bool;  // lhs < rhs
+
+  // return a negative value, zero, or a positive value if key is less than, equal to, or greater than index_key
+  auto CompareInPlace(const Key& key, size_t key_len, const void* index_key, size_t index_key_len) const noexcept -> int;
+};
+```
+
+`CompareInPlace` must have the same order as `operator()`. Since `index_key` may be corrupted by concurrent writes, this function must read only `[index_key, index_key + index_key_len)` regardless of its contents. Since `index_key` may also be unaligned, the alignment of keys must be one (e.g., strings and packed structures); otherwise, providing `CompareInPlace` causes a compile error. `::dbgroup::index::CompareAsCString` provides this function for null-terminated strings.
 
 ## Acknowledgments
 

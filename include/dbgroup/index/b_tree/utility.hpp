@@ -20,6 +20,7 @@
 // C++ standard libraries
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace dbgroup::index::b_tree
 {
@@ -48,6 +49,13 @@ constexpr size_t kDefaultGCTime = 100;
 
 /// @brief The default number of worker threads for garbage collection.
 constexpr size_t kDefaultGCThreadNum = 1;
+
+/// @brief The default total size of leaf nodes that scans copy again before
+/// falling back to shared locks.
+constexpr size_t kDefaultScanRetrySize = 64UL * 1024;
+
+/// @brief The number of retries for disabling fallback to shared locks.
+constexpr size_t kNoFallback = std::numeric_limits<size_t>::max();
 
 /// @brief A bit mask for using all bits.
 constexpr uint32_t kNoMask = ~0U;

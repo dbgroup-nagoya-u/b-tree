@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -88,6 +89,7 @@ SearchHorizontally(  //
  * @param[in] root The root node of a tree.
  * @param[in,out] stack A stack of traversed nodes.
  * @param[in] key A search key.
+ * @param[in] key_len The length of a search key.
  * @param[in] level The bottom level of search space.
  * @retval 1st: A node if the appropriate target is found.
  * @retval 1st: `nullptr` otherwise.
@@ -104,6 +106,7 @@ SearchNode(  //
     const std::atomic<NodeHeader<Key, Comp, Lock>*>& root,
     std::vector<NodeHeader<Key, Comp, Lock>*>& stack,
     const std::type_identity_t<Key>& key,
+    const size_t key_len,
     const uint32_t level = 0)  //
     -> std::pair<NodeHeader<Key, Comp, Lock>*, typename Lock::OptGuard>
 {
@@ -126,7 +129,7 @@ SearchNode(  //
         if (!SearchHorizontally(node, grd, key)) goto out;
         if (node->Level() == level) return {node, std::move(grd)};
 
-        child = static_cast<InnerNode<Key, Comp, Lock>*>(node)->SearchChild(key);
+        child = static_cast<InnerNode<Key, Comp, Lock>*>(node)->SearchChild(key, key_len);
         if (grd.VerifyVersion(kInsDelMask)) break;
       }
       stack.emplace_back(std::exchange(node, child));
