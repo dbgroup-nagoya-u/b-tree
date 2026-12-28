@@ -101,15 +101,19 @@ class Iterator
    * @param root The root pointer of a tree.
    * @param page A page for copying leaf nodes, which this iterator owns.
    * @param gc_grd A guard for protecting nodes from GC.
+   * @param scan_fallback The number of retries for copying each leaf node before
+   * falling back to shared locks.
    */
   Iterator(  //
       const ScanKey<Key>& begin_key,
       const ScanKey<Key>& end_key,
       const std::atomic<NodeHeader*>* root,
       void* const page,
-      GCGuard&& gc_grd)
+      GCGuard&& gc_grd,
+      const size_t scan_fallback)
       : node_{static_cast<LeafNode*>(page)}
       , root_{root}
+      , scan_fallback_{scan_fallback}
       , gc_grd_{std::move(gc_grd)}
   {
     CopyEndKey(kForward ? end_key : begin_key);  // backward scans end at the begin key
@@ -131,6 +135,7 @@ class Iterator
       , key_len_{obj.key_len_}
       , pay_len_{obj.pay_len_}
       , root_{obj.root_}
+      , scan_fallback_{obj.scan_fallback_}
       , gc_grd_{std::move(obj.gc_grd_)}
       , stack_{std::move(obj.stack_)}
   {
@@ -156,6 +161,7 @@ class Iterator
     key_len_ = rhs.key_len_;
     pay_len_ = rhs.pay_len_;
     root_ = rhs.root_;
+    scan_fallback_ = rhs.scan_fallback_;
     CopyEndKey(rhs.end_key_);
     gc_grd_ = std::move(rhs.gc_grd_);
     stack_ = std::move(rhs.stack_);
@@ -316,19 +322,12 @@ class Iterator
     stack.reserve(kInitialHeight);
     if (!begin_key) {
       auto [node, grd] = SearchLeftmostLeaf(stack);
-      do {
-        std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-      } while (!grd.VerifyVersion(kNoMask));
+      CopyLeaf(node, grd, [] { return true; });  // the leftmost node is never removed
       return 0;
     }
 
     const auto& [key, key_len, closed] = *begin_key;
-    while (true) {
-      auto [node, grd] = component::SearchNode(*root_, stack, key, key_len);
-      std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-      if (grd.VerifyVersion(kNoMask)) break;
-      stack.emplace_back(node);
-    }
+    CopyLeafForward(stack, key, key_len);
     const auto [found, deleted, pos] = node_->CheckUniqueness(key, key_len);
     return pos + static_cast<int32_t>(found && !closed);
   }
@@ -349,20 +348,18 @@ class Iterator
     if (!end_key) {
       while (true) {
         SearchRightmostLeaf();
-        auto& [node, _, grd] = stack_.back();
-        std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-        if (grd.VerifyVersion(kNoMask)) break;
+        auto& entry = stack_.back();
+        const auto* const node = std::get<0>(entry);
+        if (CopyLeaf(node, std::get<OptGuard>(entry),
+                     [&] { return !node->Removed() && !node->GetSibNode(); })) {
+          break;
+        }
       }
       return static_cast<int32_t>(node_->RecNum()) - 1;
     }
 
     const auto& [key, key_len, closed] = *end_key;
-    while (true) {
-      SearchNodeBackward(key, key_len, !closed);
-      auto& [node, _, grd] = stack_.back();
-      std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-      if (grd.VerifyVersion(kNoMask)) break;
-    }
+    CopyLeafBackward(key, key_len, !closed);
     const auto [found, deleted, pos] = node_->CheckUniqueness(key, key_len);
     return pos - static_cast<int32_t>(!found || deleted || !closed);
   }
@@ -538,18 +535,13 @@ class Iterator
   SiblingScan()  //
       -> int32_t
   {
-    OptGuard grd{};
-    NodeHeader* sib_node = node_->GetSibNode();
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
     const auto [key, key_len] = node_->GetHighKey(key_buf);
 
     std::vector<NodeHeader*> stack{};
     stack.reserve(kInitialHeight);
-    do {
-      stack.emplace_back(sib_node);
-      std::tie(sib_node, grd) = component::SearchNode(*root_, stack, key, key_len);
-      std::memcpy(static_cast<void*>(node_), sib_node, sib_node->PageSize());
-    } while (!grd.VerifyVersion(kNoMask));
+    stack.emplace_back(node_->GetSibNode());
+    CopyLeafForward(stack, key, key_len);
 
     // deleted records are skipped when fetching, so start from the high key
     return node_->SearchRecord(key, key_len).second;
@@ -580,12 +572,7 @@ class Iterator
 
     alignas(alignof(KeyWOPtr)) std::byte key_buf[kMaxKeySize];
     const auto [key, key_len] = node_->GetLowKey(key_buf);
-    while (true) {
-      SearchNodeBackward(key, key_len);
-      auto& [node, _, grd] = stack_.back();
-      std::memcpy(static_cast<void*>(node_), node, node->PageSize());
-      if (grd.VerifyVersion(kNoMask)) break;
-    }
+    CopyLeafBackward(key, key_len);
 
     return node_->SearchRecord(key, key_len).second - 1;
   }
@@ -593,6 +580,85 @@ class Iterator
   /*##########################################################################*
    * Internal utilities
    *##########################################################################*/
+
+  /**
+   * @brief Copy a leaf node into the page of this iterator.
+   *
+   * This function keeps using the given guard to count retries for each node,
+   * and falls back to a shared lock if they exceed the limit. Since the next
+   * verification releases the shared lock, a node is checked together with the
+   * next copy instead of being verified separately.
+   *
+   * @tparam IsTarget A class of predicates for checking a node.
+   * @param[in] node A source node.
+   * @param[in,out] grd The guard instance of the source node, whose current
+   * version guarantees that the node is a target.
+   * @param[in] is_target A predicate for checking that the node is still a
+   * target.
+   * @retval true if the node has been copied consistently.
+   * @retval false if the node may no longer be a target. The guard may have a
+   * shared lock.
+   */
+  template <class IsTarget>
+  auto
+  CopyLeaf(  //
+      const NodeHeader* const node,
+      OptGuard& grd,
+      const IsTarget& is_target)  //
+      -> bool
+  {
+    do {
+      std::memcpy(static_cast<void*>(node_), node, node->PageSize());
+      if (grd.VerifyVersion(kNoMask, scan_fallback_)) return true;
+    } while (is_target());
+    return false;
+  }
+
+  /**
+   * @brief Search and copy a leaf node that may have a key in forward order.
+   *
+   * @param[in,out] stack A stack of traversed nodes.
+   * @param[in] key A search key.
+   * @param[in] key_len The length of a search key.
+   */
+  void
+  CopyLeafForward(  //
+      std::vector<NodeHeader*>& stack,
+      const Key& key,
+      const size_t key_len)
+  {
+    while (true) {
+      auto [tmp_node, grd] = component::SearchNode(*root_, stack, key, key_len);
+      auto* const node = tmp_node;
+      if (CopyLeaf(node, grd, [&] { return !node->Removed() && node->Include(key); })) return;
+      stack.emplace_back(node);
+    }
+  }
+
+  /**
+   * @brief Search and copy a leaf node that may have a key in backward order.
+   *
+   * @param key A search key.
+   * @param key_len The length of a search key.
+   * @param open A flag for indicating open intervals.
+   * @note A copied node is retained in the stack.
+   */
+  void
+  CopyLeafBackward(  //
+      const Key& key,
+      const size_t key_len,
+      const bool open = true)
+  {
+    while (true) {
+      SearchNodeBackward(key, key_len, open);
+      auto& entry = stack_.back();
+      const auto* const node = std::get<0>(entry);
+      if (CopyLeaf(node, std::get<OptGuard>(entry),
+                   [&] { return !node->Removed() && node->Include(key, open); })) {
+        return;
+      }
+    }
+  }
 
   /**
    * @brief Set the end key of a scan range.
@@ -655,6 +721,9 @@ class Iterator
 
   /// @brief The root pointer of a tree.
   const std::atomic<NodeHeader*>* root_{};
+
+  /// @brief The number of retries before falling back to shared locks.
+  size_t scan_fallback_{kNoFallback};
 
   /// @brief The key to finish scanning (i.e., the begin key for backward
   /// scans).

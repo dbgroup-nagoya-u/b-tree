@@ -151,6 +151,8 @@ class BTree
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
+   * @param scan_fallback The number of retries for copying each leaf node before
+   * scans fall back to shared locks (default: `64Ki / page_size`).
    * @throws std::invalid_argument if the page size, the maximum size of merged
    * nodes, or the size threshold for invoking a merge-operation is invalid.
    */
@@ -159,10 +161,12 @@ class BTree
       const size_t gc_interval_ms = kDefaultGCTime,
       const size_t gc_thread_num = kDefaultGCThreadNum,
       const std::optional<size_t> min_node_size = std::nullopt,
-      const std::optional<size_t> max_merged_size = std::nullopt)
+      const std::optional<size_t> max_merged_size = std::nullopt,
+      const std::optional<size_t> scan_fallback = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
+      , scan_fallback_{scan_fallback.value_or(kDefaultScanRetrySize / page_size_)}
       , gc_{std::make_shared<GC>(gc_interval_ms, gc_thread_num)}
   {
   }
@@ -177,6 +181,8 @@ class BTree
    * (default: `page_size / 8` or `max_merged_size` if smaller).
    * @param max_merged_size The maximum size of merged nodes (default:
    * `page_size / 2`).
+   * @param scan_fallback The number of retries for copying each leaf node before
+   * scans fall back to shared locks (default: `64Ki / page_size`).
    * @throws std::invalid_argument if the garbage collector is `nullptr`, or
    * the page size, the maximum size of merged nodes, or the size threshold for
    * invoking a merge-operation is invalid.
@@ -185,10 +191,12 @@ class BTree
       std::shared_ptr<GC> gc,
       const size_t page_size = kDefaultPageSize,
       const std::optional<size_t> min_node_size = std::nullopt,
-      const std::optional<size_t> max_merged_size = std::nullopt)
+      const std::optional<size_t> max_merged_size = std::nullopt,
+      const std::optional<size_t> scan_fallback = std::nullopt)
       : page_size_{VerifyPageSize(page_size)}
       , max_merged_size_{VerifyMaxMergedSize(max_merged_size, page_size_)}
       , min_node_size_{VerifyMinNodeSize(min_node_size, page_size_, max_merged_size_)}
+      , scan_fallback_{scan_fallback.value_or(kDefaultScanRetrySize / page_size_)}
       , gc_{VerifyGC(std::move(gc))}
   {
   }
@@ -277,7 +285,8 @@ class BTree
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-    return Iterator<true>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
+    return Iterator<true>{begin_key,   end_key,           &root_,
+                          AllocPage(), std::move(gc_grd), scan_fallback_};
   }
 
   /**
@@ -304,7 +313,8 @@ class BTree
   {
     VerifyScanKeys<Key, kMaxVarKeySize>(begin_key, end_key);
     auto gc_grd = gc_->CreateEpochGuard();
-    return Iterator<false>{begin_key, end_key, &root_, AllocPage(), std::move(gc_grd)};
+    return Iterator<false>{begin_key,   end_key,           &root_,
+                           AllocPage(), std::move(gc_grd), scan_fallback_};
   }
 
   /*##########################################################################*
@@ -700,10 +710,12 @@ class BTree
         -> std::unique_ptr<T>
     {
       if (gc_) {
-        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_);
+        return std::make_unique<T>(gc_, page_size_, min_node_size_, max_merged_size_,
+                                   scan_fallback_);
       }
       return std::make_unique<T>(  //
-          page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_);
+          page_size_, gc_interval_, gc_thread_num_, min_node_size_, max_merged_size_,
+          scan_fallback_);
     }
 
     /*########################################################################*
@@ -778,6 +790,20 @@ class BTree
     }
 
     /**
+     * @param scan_fallback The number of retries for copying each leaf node
+     * before scans fall back to shared locks.
+     * @return Oneself.
+     */
+    auto
+    SetScanFallback(                          //
+        const size_t scan_fallback) noexcept  //
+        -> BuilderFor&
+    {
+      scan_fallback_ = scan_fallback;
+      return *this;
+    }
+
+    /**
      * @param gc A garbage collector shared with other indexes.
      * @return Oneself.
      * @note A set garbage collector takes priority over the parameters of
@@ -813,6 +839,10 @@ class BTree
     /// @brief The maximum size of merged nodes (the default value is computed
     /// from the page size if not set).
     std::optional<size_t> max_merged_size_{};
+
+    /// @brief The number of retries before scans fall back to shared locks
+    /// (derived from the page size if not set).
+    std::optional<size_t> scan_fallback_{};
 
     /// @brief A garbage collector shared with other indexes (if set).
     std::shared_ptr<GC> gc_{};
@@ -1464,6 +1494,9 @@ class BTree
 
   /// @brief The size threshold for invoking a merge-operation.
   const size_t min_node_size_{};
+
+  /// @brief The number of retries before scans fall back to shared locks.
+  const size_t scan_fallback_{};
 
   /// @brief A garbage collector.
   std::shared_ptr<GC> gc_{};
