@@ -19,7 +19,6 @@
 
 // C++ standard libraries
 #include <cstdint>
-#include <cstring>
 
 // our libraries
 #include <dbgroup/constants.hpp>
