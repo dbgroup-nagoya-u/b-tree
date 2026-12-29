@@ -233,7 +233,7 @@ struct LargePayload {
 /// @brief The number of records for tests over multiple nodes.
 constexpr size_t kRecNum = 10000;
 
-/// @brief The number of records stored in a single leaf node.
+/// @brief The number of records stored in a single leaf node of large pages.
 constexpr size_t kSmallRecNum = 100;
 
 /// @brief A key in the middle of `kSmallRecNum` records.
@@ -250,6 +250,9 @@ constexpr size_t kSmallPageSize = 512;
 
 /// @brief The page size for testing builders.
 constexpr size_t kPageSize = 1024;
+
+/// @brief The page size for storing `kSmallRecNum` records in a single leaf node.
+constexpr size_t kLargePageSize = 4096;
 
 /// @brief The size threshold for invoking a merge-operation in builder tests.
 constexpr size_t kMinNodeSize = kPageSize / 8;
@@ -901,7 +904,7 @@ TEST(BTreeDeletedRecordTest, RewritingDeletedKeysRestoresMemoryUsage)
 {
   enum class Op : uint8_t { kWrite, kUpsert, kInsert };
   for (const auto op : {Op::kWrite, Op::kUpsert, Op::kInsert}) {
-    Index index{};
+    Index index{kLargePageSize};
     for (uint64_t key = 0; key < kSmallRecNum; ++key) {
       index.Write(key, kLen, key, kLen);
     }
@@ -932,7 +935,7 @@ TEST(BTreeDeletedRecordTest, RewritingDeletedKeysRestoresMemoryUsage)
 
 TEST(BTreeDeletedRecordTest, RewritingDeletedLowestKeyRestoresMemoryUsage)
 {
-  Index index{};
+  Index index{kLargePageSize};
   for (uint64_t key = 0; key < kSmallRecNum; ++key) {
     index.Write(key, kLen, key, kLen);
   }
@@ -951,7 +954,7 @@ TEST(BTreeDeletedRecordTest, RewritingDeletedLowestKeyRestoresMemoryUsage)
 TEST(BTreeDeletedRecordTest, DeletedRecordsCanBeReusedWithLongerPayloads)
 {
   constexpr size_t kLongLen = 2 * kVarPayLen;
-  VarPayIndex index{};
+  VarPayIndex index{kLargePageSize};
   for (uint64_t key = 0; key < kSmallRecNum; ++key) {
     auto payload = MakeVarPayload(kVarPayLen, key);
     index.Write(key, kLen, payload.data(), payload.size());
