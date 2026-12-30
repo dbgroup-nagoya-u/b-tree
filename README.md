@@ -30,6 +30,8 @@ sudo apt update && sudo apt install -y \
 
 - `B_TREE_MAX_VARLEN_KEY_SIZE`: The expected maximum size of a variable-length key (default `256`).
 - `B_TREE_MAX_VARLEN_PAYLOAD_SIZE`: The expected maximum size of a variable-length payload (default `256`).
+- `B_TREE_MAX_PREFETCH_SIZE`: The maximum size of a region to be prefetched from the head of each node (default `1024`).
+- `B_TREE_MAX_PREFETCH_PAGE_SIZE`: The maximum page size of nodes to be prefetched (default `4096`). Nodes are not prefetched if their page size exceeds this value.
 
 #### Build Options for Unit Testing
 

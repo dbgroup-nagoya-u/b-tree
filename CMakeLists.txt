@@ -33,6 +33,18 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     "The expected maximum size of a variable-length payload."
   )
 
+  set(
+    B_TREE_MAX_PREFETCH_SIZE
+    "1024" CACHE STRING
+    "The maximum size of a region to be prefetched from the head of each node."
+  )
+
+  set(
+    B_TREE_MAX_PREFETCH_PAGE_SIZE
+    "4096" CACHE STRING
+    "The maximum page size of nodes to be prefetched."
+  )
+
   #----------------------------------------------------------------------------#
   # Configurations
   #----------------------------------------------------------------------------#
@@ -68,6 +80,8 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   target_compile_definitions(${PROJECT_NAME} INTERFACE
     B_TREE_MAX_VARLEN_KEY_SIZE=${B_TREE_MAX_VARLEN_KEY_SIZE}
     B_TREE_MAX_VARLEN_PAYLOAD_SIZE=${B_TREE_MAX_VARLEN_PAYLOAD_SIZE}
+    B_TREE_MAX_PREFETCH_SIZE=${B_TREE_MAX_PREFETCH_SIZE}
+    B_TREE_MAX_PREFETCH_PAGE_SIZE=${B_TREE_MAX_PREFETCH_PAGE_SIZE}
   )
   target_include_directories(${PROJECT_NAME} INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
