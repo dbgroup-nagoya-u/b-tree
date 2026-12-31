@@ -29,7 +29,7 @@ namespace dbgroup::index::b_tree
  *############################################################################*/
 
 /// @brief The default page size of each node.
-constexpr size_t kDefaultPageSize = 4096;
+constexpr size_t kDefaultPageSize = 1024;
 
 /// @brief The default ratio of the size threshold for invoking a
 /// merge-operation to page sizes.

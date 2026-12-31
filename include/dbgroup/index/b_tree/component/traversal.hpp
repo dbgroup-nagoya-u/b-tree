@@ -132,6 +132,7 @@ SearchNode(  //
         child = static_cast<InnerNode<Key, Comp, Lock>*>(node)->SearchChild(key, key_len);
         if (grd.VerifyVersion(kInsDelMask)) break;
       }
+      node->PrefetchChild(child);
       stack.emplace_back(std::exchange(node, child));
     }
   out:;  // the current node has been removed or too old, so retry

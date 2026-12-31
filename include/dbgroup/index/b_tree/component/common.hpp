@@ -19,7 +19,6 @@
 
 // C++ standard libraries
 #include <cstdint>
-#include <cstring>
 
 // our libraries
 #include <dbgroup/constants.hpp>
@@ -47,6 +46,15 @@ constexpr uint32_t kHeaderSize = 32;
 /// @note This guarantees that each upper level has fewer nodes than its lower
 /// level regardless of fill factors.
 constexpr uint32_t kMinBulkRecNum = 2;
+
+/// @brief The maximum size of a region to be prefetched from the head of each
+/// node.
+constexpr uint32_t kMaxPrefetchSize = (B_TREE_MAX_PREFETCH_SIZE);
+
+/// @brief The maximum page size of nodes to be prefetched.
+/// @note Prefetching only the head of a larger page wastes memory bandwidth
+/// because most of its metadata is out of the prefetched region.
+constexpr uint32_t kMaxPrefetchPageSize = (B_TREE_MAX_PREFETCH_PAGE_SIZE);
 
 /// @brief The initial capacity of a node stack.
 constexpr uint32_t kInitialHeight = 8;

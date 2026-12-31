@@ -314,6 +314,31 @@ class NodeHeader
     return lock_.GetVersion();
   }
 
+  /**
+   * @brief Prefetch the head of a child node.
+   *
+   * Searches in a node touch a header, metadata, and records one after another,
+   * so this function loads the header and metadata in parallel. This does
+   * nothing for pages larger than `kMaxPrefetchPageSize`.
+   *
+   * @param child A child node to be searched next.
+   * @note Nodes in a tree have the same page size, so this uses that of this
+   * node to avoid waiting for the header of the child node.
+   */
+  void
+  PrefetchChild(  //
+      const NodeHeader* const child) const noexcept
+  {
+    const uint32_t page_size = page_size_;
+    if (page_size > kMaxPrefetchPageSize) return;
+
+    const auto* const page = std::bit_cast<const std::byte*>(child);
+    const auto prefetch_size = std::min(page_size, kMaxPrefetchSize);
+    for (uint32_t pos = 0; pos < prefetch_size; pos += kCacheLineSize) {
+      __builtin_prefetch(page + pos);
+    }
+  }
+
   /*##########################################################################*
    * Public SMO utilities
    *##########################################################################*/
